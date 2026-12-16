@@ -10,6 +10,7 @@ const ICONS = (() => {
     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${paths}</svg>`;
 
   return {
+    logout: S(`<path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5M10 12h11m-5-5 5 5-5 5"/>`, 'aria-hidden="true"'),
     logo: S(`<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8l-3 4.2h2.2L10 16l4.5-5.5h-2.2L14 8z"/>`),
     dashboard: S(`<rect x="3" y="3" width="7.5" height="9" rx="2"/><rect x="13.5" y="3" width="7.5" height="5.5" rx="2"/><rect x="13.5" y="12" width="7.5" height="9" rx="2"/><rect x="3" y="15.5" width="7.5" height="5.5" rx="2"/>`),
     project: S(`<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`),
