@@ -48,14 +48,15 @@ const UI = (() => {
   }
 
   /* ---------- 弹窗 ---------- */
-  function modal({ title, body, footer, width = "", onClose }) {
+  function modal({ title, body, footer, width = "", onClose, focusBody = false }) {
+    const trigger = document.activeElement;
     const mask = document.createElement("div");
     mask.className = "modal-mask";
     mask.innerHTML = `
-      <div class="modal ${width}">
+      <div class="modal ${width}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
         <div class="modal-head">
           <div class="modal-title">${escapeHtml(title)}</div>
-          <button class="modal-close">${ICONS.close}</button>
+          <button class="modal-close" aria-label="关闭弹窗">${ICONS.close}</button>
         </div>
         <div class="modal-body"></div>
         <div class="modal-foot"></div>
@@ -70,16 +71,30 @@ const UI = (() => {
     const close = (val) => {
       mask.remove();
       document.removeEventListener("keydown", onKey);
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
       if (onClose) onClose(val);
     };
     mask.querySelector(".modal-close").addEventListener("click", () => close());
     mask.addEventListener("mousedown", (e) => { if (e.target === mask) close(); });
-    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const onKey = e => {
+      const dialogs = document.querySelectorAll(".modal-mask");
+      if (dialogs[dialogs.length - 1] !== mask) return;
+      if (e.key === "Escape") return close();
+      if (e.key !== "Tab") return;
+      const controls = Array.from(mEl.querySelectorAll("button, input, textarea, select, a[href], summary, [tabindex='0']"))
+        .filter(el => !el.disabled && el.getClientRects().length);
+      const first = controls[0], last = controls.at(-1);
+      if (first && document.activeElement === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    };
     document.addEventListener("keydown", onKey);
 
-    // 焦点进入第一个输入框
-    const first = bodyEl.querySelector("input, textarea, select");
-    if (first) setTimeout(() => first.focus(), 60);
+    // 详情先阅读任务要求，避免移动端自动唤起键盘并跳过退回意见。
+    if (focusBody) bodyEl.tabIndex = 0;
+    const first = focusBody ? bodyEl : bodyEl.querySelector("input:not(:disabled), textarea, select:not(:disabled)");
+    (first || mask.querySelector(".modal-close")).focus({ preventScroll: true });
 
     return { el: mEl, body: bodyEl, foot: footEl, close, mask };
   }
@@ -127,9 +142,10 @@ const UI = (() => {
     return `<textarea class="textarea" name="${name}" rows="${rows}" placeholder="${escapeHtml(placeholder)}">${escapeHtml(value)}</textarea>`;
   }
 
-  function selectHtml(name, options, selected = "") {
+  function selectHtml(name, options, selected = "", label = "") {
     const opts = options.map((o) => `<option value="${escapeHtml(o.value)}" ${o.value === selected ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
-    return `<select class="select" name="${name}">${opts}</select>`;
+    const accessibleName = label ? ` aria-label="${escapeHtml(label)}"` : "";
+    return `<select class="select" name="${name}"${accessibleName}>${opts}</select>`;
   }
 
   /* 彩色圆点选择器 */

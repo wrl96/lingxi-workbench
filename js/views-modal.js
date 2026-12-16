@@ -60,21 +60,26 @@ function openTaskModal(task, opts = {}) {
   const body = `
     <div class="field">
       <label>任务标题 <span class="req">*</span></label>
-      <input class="input" name="title" value="${escapeHtml(task ? task.title : (d.title || ""))}" placeholder="要做点什么？">
+      <input class="input" name="title" aria-label="任务标题" required maxlength="200" value="${escapeHtml(task ? task.title : (d.title || ""))}" placeholder="要做点什么？">
     </div>
     <div class="field">
       <label>工作要求</label>
-      <textarea class="textarea" name="desc" rows="3" placeholder="补充细节（可选）">${escapeHtml(task ? task.desc || "" : "")}</textarea>
+      <textarea class="textarea" name="desc" aria-label="工作要求" rows="2" placeholder="填写交付内容和验收标准（可选）">${escapeHtml(task ? task.desc || "" : "")}</textarea>
     </div>
     <div class="form-grid">
-      <div class="field"><label>所属项目</label>${App.UI.selectHtml("projectId", projOptions, task ? task.projectId || "" : d.projectId || "")}</div>
+      <div class="field"><label>所属项目</label>${App.UI.selectHtml("projectId", projOptions, task ? task.projectId || "" : d.projectId || "", "所属项目")}</div>
       <div class="field" data-personal-status><label>状态</label>${App.UI.selectHtml("colId", colOptions, task ? task.colId : (d.colId || S.columns[0].id))}</div>
-      <div class="field"><label>优先级</label>${App.UI.selectHtml("priority", priOptions, task ? task.priority : (d.priority || "mid"))}</div>
-      <div class="field"><label>截止日期</label><input class="input" type="date" name="dueDate" value="${escapeHtml(task ? task.dueDate || "" : d.dueDate || "")}"></div>
-      <div class="field"><label>开始日期</label><input class="input" type="date" name="startDate" value="${escapeHtml(task ? task.startDate || "" : App.todayStr())}"></div>
+      <div class="field"><label>优先级</label>${App.UI.selectHtml("priority", priOptions, task ? task.priority : (d.priority || "mid"), "优先级")}</div>
     </div>
-    <div class="form-grid" data-relations>${renderDependencies(task?.projectId || d.projectId || null)}</div>
+    <div class="form-grid date-pair">
+      <div class="field"><label>开始日期 <span class="req">*</span></label><input class="input" type="date" aria-label="开始日期" name="startDate" value="${escapeHtml(task ? task.startDate || "" : App.todayStr())}"></div>
+      <div class="field"><label>截止日期 <span class="req">*</span></label><input class="input" type="date" aria-label="截止日期" name="dueDate" value="${escapeHtml(task ? task.dueDate || "" : d.dueDate || "")}"></div>
+    </div>
     <div data-people></div>
+    <details class="task-relations" ${task?.milestoneId || task?.dependencies?.length ? "open" : ""}>
+      <summary>里程碑与前置任务</summary>
+      <div class="form-grid" data-relations>${renderDependencies(task?.projectId || d.projectId || null)}</div>
+    </details>
     <div class="field">
       <label>标签</label>
       <div class="tag-input-wrap" data-tagwrap>
@@ -234,7 +239,9 @@ function openTaskModal(task, opts = {}) {
     });
   }
 
-  m.body.querySelector("[name=title]").addEventListener("keydown", (e) => { if (e.key === "Enter") save(); });
+  m.body.querySelector("[name=title]").addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.isComposing) m.foot.querySelector("[data-save]").click();
+  });
 }
 
 /* ---------- 项目编辑弹窗（含成员管理） ---------- */
@@ -245,15 +252,15 @@ function openProjectModal(proj) {
   const editors = proj ? WorkflowUI.memberIds(proj.id, "editor") : [];
   const copies = proj ? WorkflowUI.memberIds(proj.id, "viewer") : [];
   const body = `
-    <div class="field"><label>项目名称 <span class="req">*</span></label><input class="input" name="name" value="${escapeHtml(proj ? proj.name : "")}" placeholder="例如：灵思Agent 平台"></div>
+    <div class="field"><label>项目名称 <span class="req">*</span></label><input class="input" name="name" aria-label="项目名称" required maxlength="60" value="${escapeHtml(proj ? proj.name : "")}" placeholder="例如：新店开业筹备"></div>
     <div class="field"><label>项目描述</label><textarea class="textarea" name="desc" rows="3" placeholder="这个项目要达成什么？">${escapeHtml(proj ? proj.desc || "" : "")}</textarea></div>
     <div class="form-grid">
       <div class="field"><label>项目颜色</label>${App.UI.colorDotsHtml("color", App.PROJ_COLORS, proj ? proj.color : App.PROJ_COLORS[0])}</div>
       <div class="field"><label>状态</label>${App.UI.selectHtml("status", [{ value: "active", label: "进行中" }, { value: "archived", label: "已归档" }], proj ? proj.status : "active")}</div>
     </div>
-    <div class="form-grid">
-      <div class="field"><label>开始日期</label><input class="input" type="date" name="startDate" value="${escapeHtml(proj?.startDate || App.todayStr())}"></div>
-      <div class="field"><label>预计结束日期</label><input class="input" type="date" name="endDate" value="${escapeHtml(proj?.endDate || "")}"></div>
+    <div class="form-grid date-pair">
+      <div class="field"><label>开始日期 <span class="req">*</span></label><input class="input" type="date" name="startDate" aria-label="开始日期" required value="${escapeHtml(proj?.startDate || App.todayStr())}"></div>
+      <div class="field"><label>预计结束日期 <span class="req">*</span></label><input class="input" type="date" name="endDate" aria-label="预计结束日期" required value="${escapeHtml(proj?.endDate || "")}"></div>
     </div>
     <div class="field"><label>项目负责人</label>${WorkflowUI.personSelect("ownerId", S.allUsers, owner)}</div>
     <div class="field"><label>团队成员</label>${WorkflowUI.choose("memberIds", S.allUsers, editors)}</div>

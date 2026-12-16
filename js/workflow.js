@@ -4,21 +4,30 @@ const WorkflowUI = (() => {
   const state = () => App.DB.state;
   const esc = App.escapeHtml;
   const names = ids => ids.map(id => state().allUsers.find(u => u.id === id)?.displayName || "未分配").map(esc).join("、");
-  const status = task => ({ col_review: "待验收", col_done: "已完成" })[task.colId] || "执行中";
+  function returnNote(task) {
+    if (task.colId !== "col_doing") return null;
+    return task.history?.findLast(event => event.action === "退回修改");
+  }
+  function status(task) {
+    if (task.colId === "col_done") return "已完成";
+    if (task.colId === "col_review") return task.permissions.review ? "待我验收" : "待验收";
+    return returnNote(task) ? "需修改" : "执行中";
+  }
+  const groupNames = { memberIds: "团队成员", collaboratorIds: "协同人", ccIds: "抄送人" };
   const byDeadline = (a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || a.createdAt - b.createdAt;
   const memberIds = (projectId, role) => state().members.filter(m => m.projectId === projectId && m.role === role).map(m => m.userId);
   const options = users => users.map(u => ({ value: u.id, label: u.displayName + (u.id === state().user.id ? "（我）" : "") }));
 
   function choose(name, users, selected = []) {
-    return `<div class="people-list">${users.map(u =>
+    return `<div class="people-list" role="group" aria-label="${groupNames[name]}">${users.map(u =>
       `<label><input type="checkbox" name="${name}" value="${esc(u.id)}" ${selected.includes(u.id) ? "checked" : ""}>${esc(u.displayName)}</label>`
-    ).join("") || '<span class="small muted">暂无其他可选人员</span>'}</div>`;
+    ).join("")}<span class="people-empty">暂无其他可选人员</span></div>`;
   }
   function selected(root, name) {
     return Array.from(root.querySelectorAll(`input[name="${name}"]:checked`), el => el.value);
   }
   function personSelect(name, users, id) {
-    return App.UI.selectHtml(name, options(users), id);
+    return App.UI.selectHtml(name, options(users), id, name === "ownerId" ? "项目负责人" : "责任人");
   }
 
   function configureTask(root, task) {
@@ -28,6 +37,7 @@ const WorkflowUI = (() => {
     function render() {
       const id = project.value;
       root.querySelector("[data-personal-status]").hidden = Boolean(id);
+      for (const field of root.querySelectorAll(".date-pair input")) field.required = Boolean(id);
       people.hidden = !id;
       if (!id) { people.innerHTML = ""; return; }
       const team = state().members.filter(m => m.projectId === id && m.role !== "viewer").map(m => m.user).filter(Boolean);
@@ -36,12 +46,12 @@ const WorkflowUI = (() => {
       const dispatcher = task?.dispatcherId || state().user.id;
       people.innerHTML = `
         <div class="form-grid">
-          <div class="field"><label>派发人</label><div class="input">${names([dispatcher])}</div></div>
           <div class="field"><label>责任人</label>${personSelect("assigneeId", team, task?.assigneeId || state().user.id)}</div>
+          <div class="field"><label>派发人</label><div class="task-dispatcher">${names([dispatcher])} · 负责验收</div></div>
         </div>
         <div class="field"><label>协同人</label>${choose("collaboratorIds", team, task?.collaboratorIds)}</div>
         <div class="field"><label>抄送人（只读）</label>
-          ${copies.length ? `<div class="hint">项目已抄送 ${names(copies)}</div>` : ""}
+          ${copies.length ? `<div class="task-copies">项目已抄送 ${names(copies)}</div>` : ""}
           ${choose("ccIds", state().allUsers.filter(u => ![dispatcher, owner, ...copies].includes(u.id)), task?.ccIds)}
         </div>`;
       const assignee = people.querySelector("[name=assigneeId]");
@@ -64,7 +74,7 @@ const WorkflowUI = (() => {
     const copies = memberIds(p.id, "viewer");
     return `<div class="project-summary">
       <button class="btn btn-sm" data-back>全部项目</button>
-      <h2>${esc(p.name)}</h2>
+      <h2>${esc(p.name)}${p.myRole === "viewer" ? ' <span class="tag tag-gray">只读抄送</span>' : ""}</h2>
       ${p.desc ? `<p>${esc(p.desc)}</p>` : ""}
       <div class="flex gap-12 flex-wrap">
         <span>负责人 · ${names([p.ownerId])}</span>
@@ -76,6 +86,17 @@ const WorkflowUI = (() => {
     </div>`;
   }
 
+  function reviewSummary(task) {
+    const returned = returnNote(task);
+    if (returned) return `<div class="review-summary returned"><strong>${names([returned.userId])} 退回修改</strong><p>${esc(returned.content)}</p></div>`;
+    if (task.colId === "col_review") {
+      const next = task.permissions.review ? "请核对交付内容，确认完成或退回修改" : `等待 ${names([task.dispatcherId])} 验收`;
+      return `<div class="review-summary">${names([task.submittedBy])} 已提交 · ${next}</div>`;
+    }
+    if (task.confirmedBy) return `<div class="review-summary">${names([task.confirmedBy])} 已验收 · ${new Date(task.completedAt).toLocaleString("zh-CN", { hour12: false })}</div>`;
+    return "";
+  }
+
   function taskDetails(task) {
     const rights = task.permissions;
     const project = state().projects.find(p => p.id === task.projectId);
@@ -84,51 +105,77 @@ const WorkflowUI = (() => {
     const history = [...task.history, ...comments.map(c => ({ ...c, action: "评论" }))].sort((a, b) => b.createdAt - a.createdAt);
     const actionButton = (action, label, primary = false) =>
       `<button class="btn ${primary ? "btn-primary" : ""}" data-action="${action}">${label}</button>`;
+    const prompt = rights.review ? "填写验收意见，退回时请说明原因" : rights.progress ? "填写进展、交付说明或评论" : "填写评论";
     const body = `<section class="task-detail">
       <div class="flex gap-8 flex-wrap"><span class="tag tag-accent">${status(task)}</span>
-      ${esc(project?.name || "抄送我的任务")} · ${esc(task.startDate || "未定")} 至 ${esc(task.dueDate || "未定")}</div>
+      <span>${esc(project?.name || "抄送我的任务")}</span>
+      <span class="task-period">${esc(task.startDate || "未定")} 至 ${esc(task.dueDate || "未定")}</span></div>
+      ${reviewSummary(task)}
       <dl><dt>派发人</dt><dd>${names([task.dispatcherId])}</dd><dt>责任人</dt><dd>${names([task.assigneeId])}</dd>
       <dt>协同人</dt><dd>${names(task.collaboratorIds) || "无"}</dd><dt>抄送人</dt><dd>${names(copies) || "无"}</dd></dl>
       <h3>工作要求</h3><p>${esc(task.desc || "暂无工作要求")}</p>
       ${task.subtasks.length ? `<h3>子任务</h3>${task.subtasks.map(s => `<p>${s.done ? "已完成" : "未完成"} · ${esc(s.title)}</p>`).join("")}` : ""}
-      <h3>最新进展${task.percent != null ? " · " + task.percent + "%" : ""}</h3><p>${esc(task.progress || "暂无进展")}</p>
-      ${rights.comment ? `<textarea class="textarea" rows="2" data-message aria-label="任务反馈" placeholder="${rights.review ? "填写验收意见，退回时请说明原因" : "填写评论或本次进展"}"></textarea>
-        <div class="flex flex-wrap gap-8 mt-8">${actionButton("comment", "评论")}
-        ${rights.progress ? `<input class="input" type="number" data-percent min="0" max="100" aria-label="实际进度百分比" placeholder="进度 %" value="${task.percent ?? ""}">${actionButton("progress", "更新进展")}` : ""}</div>` : '<p class="muted">你是抄送人，可查看任务和全部动态。</p>'}
+      <h3>${task.colId === "col_done" ? "最后填报" : "最新进展"}${task.percent != null ? " · " + task.percent + "%" : ""}</h3><p>${esc(task.progress || "暂无进展")}</p>
+      ${rights.comment ? `<textarea class="textarea" rows="2" data-message maxlength="4000" aria-label="任务反馈" placeholder="${prompt}"></textarea>
+        <div class="task-feedback">${actionButton("comment", "发表评论")}
+        ${rights.progress ? `<div class="task-report">
+          <label>进度 <input class="input" type="number" data-percent min="0" max="100" step="1" aria-label="实际进度百分比" value="${task.percent ?? ""}"> %</label>
+          ${actionButton("progress", "更新进展")}</div>` : ""}</div>` : '<p class="task-copies">只读抄送，可查看任务和全部动态。</p>'}
       <h3>任务动态</h3>
-      ${history.map(h => `<div class="task-event"><span>${names([h.userId])} · ${esc(h.action)}</span>
+      ${history.map(h => `<div class="task-event"><span>${names([h.userId])} · ${esc(h.action)}${h.percent != null ? " · " + h.percent + "%" : ""}</span>
         <time>${new Date(h.createdAt).toLocaleString("zh-CN", { hour12: false })}</time>
         ${h.content ? `<p>${esc(h.content)}</p>` : ""}${h.id && rights.comment && (h.userId === state().user.id || project?.myRole === "owner") ? `<button class="btn btn-sm" data-delete-comment="${h.id}">删除评论</button>` : ""}</div>`).join("") || '<p>暂无动态</p>'}
     </section>`;
     const footer = `${rights.edit ? actionButton("edit", "编辑任务") : ""}
       ${rights.review ? actionButton("reject", "退回修改") + actionButton("approve", "确认完成", true) : ""}
-      ${rights.submit ? actionButton("submit", "提交验收", true) : ""}
+      ${rights.submit ? actionButton("submit", returnNote(task) ? "重新提交验收" : "提交验收", true) : ""}
       ${!rights.submit && !rights.review ? actionButton("close", "关闭") : ""}`;
-    const modal = App.UI.modal({ title: task.title, body, footer, width: "wide" });
+    const modal = App.UI.modal({ title: task.title, body, footer, width: "wide", focusBody: true });
+    async function refreshDetails() {
+      await App.DB.bootstrap();
+      const stillOpen = modal.el.isConnected;
+      if (stillOpen) modal.close();
+      App.render();
+      const updated = state().tasks.find(t => t.id === task.id);
+      if (updated && stillOpen) taskDetails(updated);
+    }
     modal.el.addEventListener("click", async event => {
       const button = event.target.closest("[data-action],[data-delete-comment]");
       if (!button || button.disabled) return;
       const action = button.dataset.action;
       if (action === "close") return modal.close();
       if (action === "edit") { modal.close(); return openTaskModal(task, { edit: true }); }
-      const content = modal.body.querySelector("[data-message]")?.value.trim();
-      const value = modal.body.querySelector("[data-percent]")?.value;
+      const message = modal.body.querySelector("[data-message]");
+      const content = message?.value.trim();
+      const percent = modal.body.querySelector("[data-percent]");
+      const payload = { action, content };
+      if (percent && ["progress", "submit"].includes(action)) {
+        if (!percent.reportValidity()) return;
+        if (percent.value && percent.value !== percent.defaultValue) payload.percent = percent.valueAsNumber;
+      }
+      if (rights.review) payload.submittedAt = task.submittedAt;
       if (["progress", "comment", "reject"].includes(action) && !content) {
+        message.focus();
         App.UI.toast(action === "reject" ? "请填写退回原因" : "请先填写内容", "error");
         return;
+      }
+      if (action === "comment" && content.length > 2000) {
+        message.focus();
+        return App.UI.toast("评论不能超过 2000 字", "error");
       }
       const controls = modal.el.querySelectorAll("button[data-action],button[data-delete-comment]");
       controls.forEach(control => control.disabled = true);
       try {
         if (button.dataset.deleteComment) await App.DB.deleteComment(button.dataset.deleteComment);
         else if (action === "comment") await App.DB.createComment(task.id, content);
-        else await App.API.post(`/api/tasks/${task.id}/transition`, { action, content, percent: value ? Number(value) : null });
-        await App.DB.bootstrap();
-        modal.close();
-        App.render();
-        const updated = state().tasks.find(t => t.id === task.id);
-        if (updated) taskDetails(updated);
+        else await App.API.post(`/api/tasks/${task.id}/transition`, payload);
+        await refreshDetails();
       } catch (err) {
+        if ([403, 409].includes(err.status) && modal.el.isConnected) {
+          try {
+            await refreshDetails();
+          } catch { /* 保留输入以便手动重试。 */ }
+        }
         App.UI.toast(err.message, "error");
         controls.forEach(control => control.disabled = false);
       }
@@ -147,8 +194,8 @@ const WorkflowUI = (() => {
     if (!Number.isFinite(end - start) || end < start) return { index: 7, label: "未排期" };
     const elapsed = Math.max(0, (current - start) / (end - start + day) * 100);
     const index = elapsed < 30 ? 0 : elapsed < 60 ? 1 : elapsed < 90 ? 2 : 3;
-    return { index, label: `已用 ${Math.floor(elapsed)}%` };
+    return { index, label: `时间已用 ${Math.floor(elapsed)}%` };
   }
 
-  return { schedule, names, status, byDeadline, memberIds, personSelect, choose, selected, configureTask, projectHeader, taskDetails };
+  return { schedule, names, status, returnNote, byDeadline, memberIds, personSelect, choose, selected, configureTask, projectHeader, taskDetails };
 })();

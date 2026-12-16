@@ -287,7 +287,7 @@ function taskRowHtml(t, showDue = false) {
         <div class="li-title ellipsis" style="${done ? "text-decoration:line-through;color:var(--text-3)" : ""}">${App.escapeHtml(t.title)}</div>
         <div class="li-sub flex gap-8 flex-wrap" style="margin-top:2px">
           ${p ? `<span class="flex gap-4"><span class="proj-dot" style="background:${p.color}"></span>${App.escapeHtml(p.name)}</span>` : ""}
-          ${t.projectId ? `<span>责任人 ${WorkflowUI.names([t.assigneeId])}</span>${t.progress ? `<span class="ellipsis">${App.escapeHtml(t.progress.slice(0, 55))}</span>` : ""}` : ""}
+          ${t.projectId ? `<span>责任人 ${WorkflowUI.names([t.assigneeId])}</span><span>派发人 ${WorkflowUI.names([t.dispatcherId])}</span>${t.progress ? `<span class="ellipsis">${App.escapeHtml(t.progress.slice(0, 55))}</span>` : ""}` : ""}
           ${t.tags && t.tags.length ? t.tags.map((g) => `<span class="tag tag-gray">#${App.escapeHtml(g)}</span>`).join("") : ""}
         </div>
       </div>
@@ -626,11 +626,16 @@ const kanbanView = {
     for (const task of tasks) {
       const { index, label } = WorkflowUI.schedule(task);
       const project = projects.get(task.projectId);
+      const returned = WorkflowUI.returnNote(task);
+      const showPercent = task.colId !== "col_done" && Number.isInteger(task.percent);
       groups[index].cards.push(`<button class="k-card schedule-card" data-task="${task.id}">
         <span class="small">${App.escapeHtml(project?.name || (task.projectId ? "任务抄送" : "个人任务"))}</span>
         <strong>${App.escapeHtml(task.title)}</strong>
-        <span>${WorkflowUI.names([task.assigneeId])}${task.percent != null ? " · 实际完成 " + task.percent + "%" : ""}</span>
-        ${task.progress ? `<span class="ellipsis">${App.escapeHtml(task.progress)}</span>` : ""}
+        <span>责任人 ${WorkflowUI.names([task.assigneeId])}${showPercent ? " · 实际进度 " + task.percent + "%" : ""}</span>
+        ${showPercent ? `<span class="progress thin" aria-hidden="true"><i style="width:${task.percent}%"></i></span>` : ""}
+        ${task.colId === "col_review" ? `<span class="task-review">${task.permissions.review ? "待我验收" : "等待 " + WorkflowUI.names([task.dispatcherId]) + " 验收"}</span>` : ""}
+        ${returned ? `<span class="task-return ellipsis">需修改 · ${App.escapeHtml(returned.content)}</span>` :
+          task.progress ? `<span class="ellipsis">${App.escapeHtml(task.progress)}</span>` : ""}
         <span class="schedule-deadline">${App.escapeHtml(task.dueDate || "未设截止日")} · ${label}</span>
       </button>`);
     }
@@ -643,8 +648,8 @@ const kanbanView = {
       <div class="page-head"><div><div class="page-title">时间进度看板</div>
         <div class="page-desc">${tasks.length} 项任务 · 按计划用时的 30%、60%、90% 和截止日分组</div></div>
       </div>
-      <div class="filter-bar">${Object.entries(roles).map(([key, label]) => `<button class="filter-chip ${key === this.role ? "active" : ""}" data-role="${key}">${label}</button>`).join("")}
-      ${App.UI.selectHtml("project", [{ value: "", label: "全部项目" }, ...S.projects.map(p => ({ value: p.id, label: p.name }))], this.project)}</div>
+      <div class="filter-bar">${Object.entries(roles).map(([key, label]) => `<button class="filter-chip ${key === this.role ? "active" : ""}" aria-pressed="${key === this.role}" data-role="${key}">${label}</button>`).join("")}
+      ${App.UI.selectHtml("project", [{ value: "", label: "全部项目" }, ...S.projects.map(p => ({ value: p.id, label: p.name }))], this.project, "筛选项目")}</div>
       ${columns ? `<div class="kanban-wrap">${columns}</div>` : v.empty("kanban", "没有符合条件的任务", "可切换角色或项目查看其他任务")}
     </div>`;
   },

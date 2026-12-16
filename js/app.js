@@ -21,26 +21,25 @@
     if (fp) fp.hidden = true;
     const content = document.getElementById("content");
     content.innerHTML = `
-    <div style="min-height:100%;display:grid;place-items:center;padding:40px 20px">
-      <div class="card" style="width:400px;max-width:100%;padding:36px 34px;border-radius:20px">
+    <div class="login-page">
+      <form class="card login-form">
         <div class="flex" style="flex-direction:column;align-items:center;gap:6px;margin-bottom:26px">
           <span class="brand-logo" style="width:54px;height:54px;border-radius:16px">${App.ICONS.logo}</span>
           <div class="brand-name" style="font-size:20px;margin-top:8px">灵犀工作台</div>
-          <div class="muted small">前后端一体 · 多用户协作</div>
+          <div class="small">项目与任务协作</div>
         </div>
         <div class="flex" style="justify-content:center;gap:8px;margin-bottom:20px">
-          <span class="filter-chip active" data-mode="login">登录</span>
-          <span class="filter-chip" data-mode="register">注册</span>
+          <button type="button" class="filter-chip active" data-mode="login" aria-label="切换到登录" aria-pressed="true">登录</button>
+          <button type="button" class="filter-chip" data-mode="register" aria-label="切换到注册" aria-pressed="false">注册</button>
         </div>
         <div data-form>
-          <div class="field"><label>用户名</label><input class="input" data-un placeholder="你的用户名" autocomplete="username"></div>
-          <div class="field"><label>密码</label><input class="input" data-pw type="password" placeholder="请输入密码" autocomplete="current-password"></div>
-          <div class="field" data-namefield style="display:none"><label>昵称</label><input class="input" data-name placeholder="伙伴们看到的名字（可选）"></div>
+          <div class="field"><label for="auth-user">用户名</label><input class="input" id="auth-user" data-un placeholder="你的用户名" autocomplete="username" required></div>
+          <div class="field"><label for="auth-password">密码</label><input class="input" id="auth-password" data-pw type="password" placeholder="请输入密码" autocomplete="current-password" required></div>
+          <div class="field" data-namefield hidden><label for="auth-name">昵称</label><input class="input" id="auth-name" data-name placeholder="伙伴们看到的名字（可选）"></div>
         </div>
-        <button class="btn btn-primary btn-lg" style="width:100%;justify-content:center" data-submit>登录</button>
-        <div class="hint mt-12" style="text-align:center">首次使用请先注册，第一个注册的账号将成为管理员</div>
-        <div class="muted small mt-8" style="text-align:center">提示：请先启动服务端（npm start），再打开本页</div>
-      </div>
+        <button type="submit" class="btn btn-primary btn-lg" style="width:100%;justify-content:center" data-submit>登录</button>
+        <div class="hint mt-12" data-register-hint hidden>第一个注册的账号将成为管理员</div>
+      </form>
     </div>`;
 
     let mode = "login";
@@ -49,14 +48,22 @@
     const nm = content.querySelector("[data-name]");
     const submit = content.querySelector("[data-submit]");
     const switchMode = (m) => {
+      if (submit.disabled) return;
       mode = m;
-      content.querySelectorAll("[data-mode]").forEach((c) => c.classList.toggle("active", c.dataset.mode === m));
-      content.querySelector("[data-namefield]").style.display = m === "register" ? "" : "none";
+      content.querySelectorAll("[data-mode]").forEach(c => {
+        c.classList.toggle("active", c.dataset.mode === m);
+        c.setAttribute("aria-pressed", String(c.dataset.mode === m));
+      });
+      content.querySelector("[data-namefield]").hidden = m !== "register";
+      content.querySelector("[data-register-hint]").hidden = m !== "register";
+      pw.autocomplete = m === "register" ? "new-password" : "current-password";
       pw.placeholder = m === "register" ? "至少 8 位" : "请输入密码";
       submit.textContent = m === "register" ? "注册并登录" : "登录";
     };
     content.querySelectorAll("[data-mode]").forEach((c) => c.addEventListener("click", () => switchMode(c.dataset.mode)));
-    const go = async () => {
+    content.querySelector(".login-form").addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
       if (!un.value.trim()) { App.UI.toast("请输入用户名", "error"); return; }
       if (mode === "register" && pw.value.length < 8) { App.UI.toast("密码至少 8 位", "error"); return; }
       submit.disabled = true;
@@ -71,9 +78,7 @@
         App.UI.toast(e.message, "error");
       }
       submit.disabled = false;
-    };
-    submit.addEventListener("click", go);
-    pw.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    });
   }
 
   /* ---------- 启动（拉取数据） ---------- */
@@ -199,7 +204,7 @@
       <div class="topbar-spacer"></div>
       <button class="icon-btn" data-notify title="通知">${App.ICONS.alert}<span class="notify-badge" data-notify-badge hidden></span></button>
       <button class="icon-btn" data-theme-toggle title="切换主题">${App.ICONS.sun}</button>
-      <button class="btn btn-primary" data-quick-task>${App.ICONS.plus}<span>新建任务</span></button>`;
+      <button class="btn btn-primary" data-quick-task aria-label="新建任务" title="新建任务">${App.ICONS.plus}<span>新建任务</span></button>`;
   }
 
   // Refresh collaborative views on new messages, avoiding form and selection loss.
@@ -287,7 +292,9 @@
     const content = document.getElementById("content");
     content.innerHTML = reg.view.render(route.param);
     reg.view.bind(content, route.param);
-    document.querySelector("[data-quick-task]").hidden = route.view === "tasks";
+    const readOnlyBoard = route.view === "kanban" && (kanbanView.role === "cc" ||
+      S().projects.some(p => p.id === kanbanView.project && p.myRole === "viewer"));
+    document.querySelector("[data-quick-task]").hidden = route.view === "tasks" || readOnlyBoard;
     if (route.view === "tasks" && route.param?.startsWith("t_")) {
       const task = S().tasks.find(t => t.id === route.param);
       history.replaceState(null, "", "#/tasks");
