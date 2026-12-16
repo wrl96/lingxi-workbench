@@ -162,11 +162,13 @@
       </nav>
       <div class="sidebar-foot">
         <span class="avatar" data-avatar></span>
-        <div style="min-width:0">
+        <div class="sidebar-user">
           <div class="u-name ellipsis" data-username></div>
           <div class="u-sub">${S().isAdmin ? "管理员" : "成员"}</div>
         </div>
-        <button class="btn btn-sm" data-logout>退出登录</button>
+        <button type="button" class="sidebar-logout" data-logout aria-label="退出登录">
+          ${App.ICONS.logout}<span>退出登录</span>
+        </button>
       </div>`;
 
     sidebar.querySelector("[data-logout]").addEventListener("click", async e => {
