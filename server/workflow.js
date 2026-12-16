@@ -8,10 +8,23 @@ function check(condition, message, status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status });
 }
 
+// Compare inside the serialized write, after checking current permissions.
+// Records created before revision tracking have revision zero.
+function checkRevision(item, body) {
+  if (body.expectedRevision === undefined) return;
+  if (body.expectedRevision !== (item.revision ?? 0)) {
+    throw Object.assign(new Error("内容已变更，请查看最新版本后再操作"), { status: 409, stale: true });
+  }
+}
+
+function touch(item) {
+  item.revision = (item.revision ?? 0) + 1;
+}
+
 function notify(userId, title, desc, link = "#/tasks") {
   const user = DB.findUser(userId);
   if (!user) return;
-  db.notifications.push({ id: uid("n_"), userId, title, desc, link, read: false, createdAt: now() });
+  DB.append("notifications", { id: uid("n_"), userId, title, desc, link, read: false, createdAt: now() });
   const cfg = db.mailConfig;
   if (cfg?.enabled && user.email) {
     DB.afterCommit(() => Mail.sendMail(cfg, user.email, "【灵犀工作台】" + title, desc));
@@ -46,6 +59,7 @@ function updateMembers(project, owner, team, copies) {
     check(!task.ccIds.includes(owner), "请先移除新负责人在任务中的抄送身份", 409);
   }
   project.ownerId = owner;
+  touch(project);
   db.projectMembers = db.projectMembers.filter(m => m.projectId !== project.id);
   for (const [userId, role] of roles) {
     db.projectMembers.push({ projectId: project.id, userId, role });
@@ -63,6 +77,7 @@ function projectRoster(projectId) {
 
 function saveProject(user, body, current) {
   if (current) check(DB.isProjectAdmin(user, current.id), "仅项目负责人可以编辑项目", 403);
+  if (current) checkRevision(current, body);
   const project = current || { id: uid("p_"), createdAt: now(), ownerId: user.id, status: "active" };
   project.name = String(body.name ?? project.name ?? "").trim().slice(0, 60);
   check(project.name, "项目名称必填");
@@ -126,9 +141,27 @@ function record(task, user, action, content = "", percent) {
   task.history.push(event);
 }
 
+function validateDependencies(user, task) {
+  check(Array.isArray(task.dependencies), "前置任务无效");
+  if (!task.dependencies.length) return;
+  const byId = new Map(db.tasks.map(t => [t.id, t]));
+  const pending = [...new Set(task.dependencies)];
+  const visited = new Set();
+  while (pending.length) {
+    const id = pending.pop();
+    check(id !== task.id, "前置任务不能形成循环");
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const dependency = byId.get(id);
+    check(dependency && dependency.projectId === task.projectId && DB.canReadTask(user, dependency), "前置任务无效");
+    for (const next of dependency.dependencies || []) pending.push(next);
+  }
+}
+
 function saveTask(user, body, current) {
   if (current) {
     check(permissions(user, current).edit || (!current.projectId && current.dispatcherId === user.id), "无权编辑该任务或任务已提交", 403);
+    checkRevision(current, body);
     check(body.projectId === undefined || (body.projectId || null) === current.projectId, "任务不能跨项目移动");
   }
   const projectId = current ? current.projectId : body.projectId || null;
@@ -171,8 +204,8 @@ function saveTask(user, body, current) {
   task.milestoneId = body.milestoneId === undefined ? task.milestoneId || null : body.milestoneId || null;
   check(!task.milestoneId || db.milestones.some(m => m.id === task.milestoneId && m.projectId === projectId && DB.canReadItem(user, m)), "里程碑无效");
   task.dependencies = body.dependencies ?? task.dependencies ?? [];
-  check(Array.isArray(task.dependencies) && task.dependencies.every(id => db.tasks.some(t =>
-    t.id === id && id !== task.id && t.projectId === projectId && DB.canReadTask(user, t))), "前置任务无效");
+  validateDependencies(user, task);
+  touch(task);
   if (!current) {
     db.tasks.push(task);
     record(task, user, "派发");
@@ -199,6 +232,7 @@ function transition(user, task, body) {
   const labels = { progress: "更新进展", submit: "提交验收", approve: "验收通过", reject: "退回修改" };
   check(Object.hasOwn(labels, action), "操作无效");
   check(rights[action === "approve" || action === "reject" ? "review" : action], "当前状态或身份不允许此操作", 403);
+  checkRevision(task, body);
   const reportsProgress = action === "progress" || action === "submit";
   if (reportsProgress) {
     if (action === "progress") check(content, "请填写进展");
@@ -224,9 +258,10 @@ function transition(user, task, body) {
     task.submittedAt = null;
     task.submittedBy = null;
   }
+  touch(task);
   record(task, user, labels[action], content, reportsProgress ? task.percent : null);
   announce(task, user, labels[action], content);
   return task;
 }
 
-module.exports = { isActive, check, notify, projectRoster, saveProject, updateMembers, saveTask, present, permissions, transition, announce };
+module.exports = { isActive, check, checkRevision, touch, notify, projectRoster, saveProject, updateMembers, saveTask, present, permissions, transition, announce };

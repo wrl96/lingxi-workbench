@@ -110,6 +110,11 @@ function openTaskModal(task, opts = {}) {
     <button class="btn btn-primary" data-save>${App.ICONS.check}保存</button>`;
 
   const m = App.UI.modal({ title: isNew ? "新建任务" : "编辑任务", body, footer, width: "wide" });
+  const requestId = App.uid();
+  const onFailure = err => WorkflowUI.handleConflict(err, m, () => {
+    const latest = S.tasks.find(t => t.id === task?.id);
+    if (latest) openTaskModal(latest);
+  });
 
   /* 标签交互 */
   WorkflowUI.configureTask(m.body, task);
@@ -168,15 +173,18 @@ function openTaskModal(task, opts = {}) {
   const cmInput = m.body.querySelector("[data-cminput]");
   const cmSend = m.body.querySelector("[data-cmsend]");
   if (cmSend) {
+    const commentRequest = App.uid();
     cmSend.addEventListener("click", async () => {
       const content = cmInput.value.trim();
       if (!content) { App.UI.toast("评论不能为空", "error"); return; }
       try {
-        await App.DB.createComment(task.id, content);
+        cmSend.disabled = true;
+        await App.DB.createComment(task.id, content, commentRequest);
         m.close();
         openTaskModal(App.DB.state.tasks.find((x) => x.id === task.id));
         App.UI.toast("评论已发布");
       } catch (e) { App.UI.toast(e.message, "error"); }
+      finally { cmSend.disabled = false; }
     });
     cmInput.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); cmSend.click(); } });
   }
@@ -214,12 +222,12 @@ function openTaskModal(task, opts = {}) {
     const dep = m.body.querySelector("[name=dependencies]");
     if (dep) data.dependencies = [...dep.selectedOptions].map((o) => o.value);
     try {
-      if (isNew) await App.DB.createTask(data);
-      else await App.DB.updateTask(task.id, data);
+      if (isNew) await App.DB.createTask({ ...data, requestId });
+      else await App.DB.updateTask(task.id, data, task.revision ?? 0);
       m.close();
       App.UI.toast(isNew ? "任务已创建" : "任务已更新");
       App.render();
-    } catch (e) { App.UI.toast(e.message, "error"); }
+    } catch (e) { onFailure(e); }
   };
 
   m.foot.querySelector("[data-save]").addEventListener("click", async event => {
@@ -232,7 +240,8 @@ function openTaskModal(task, opts = {}) {
     m.foot.querySelector("[data-del]").addEventListener("click", async () => {
       const ok = await App.UI.confirm({ title: "删除任务", text: `确定删除「${task.title}」吗？相关的时间记录和评论会一并删除。`, okText: "删除", danger: true });
       if (!ok) return;
-      await App.DB.deleteTask(task.id);
+      try { await App.DB.deleteTask(task.id, task.revision ?? 0); }
+      catch (err) { return onFailure(err); }
       m.close();
       App.UI.toast("任务已删除");
       App.render();
@@ -272,6 +281,11 @@ function openProjectModal(proj) {
     <button class="btn btn-primary" data-save>${App.ICONS.check}保存</button>`;
 
   const m = App.UI.modal({ title: isNew ? "新建项目" : "编辑项目", body, footer, width: "wide" });
+  const requestId = App.uid();
+  const onFailure = err => WorkflowUI.handleConflict(err, m, () => {
+    const latest = S.projects.find(p => p.id === proj?.id);
+    if (latest?.myRole === "owner") openProjectModal(latest);
+  });
 
   m.body.querySelectorAll("[data-colorpicker=color] .color-dot").forEach((dot) => {
     dot.addEventListener("click", () => {
@@ -308,13 +322,15 @@ function openProjectModal(proj) {
       data.ownerId = ownerInput.value;
       data.memberIds = WorkflowUI.selected(m.body, "memberIds");
       data.ccIds = WorkflowUI.selected(m.body, "ccIds");
-      const saved = isNew ? await App.DB.createProject(data) : await App.DB.updateProject(proj.id, data);
-      await App.DB.bootstrap();
-      if (isNew) App.Router.go("tasks", "proj:" + saved.id);
+      const saved = isNew ? await App.DB.createProject({ ...data, requestId }) :
+        await App.DB.updateProject(proj.id, data, proj.revision ?? 0);
       m.close();
+      try { await App.DB.bootstrap(); }
+      catch { return App.UI.toast("项目已保存，请刷新页面查看成员信息", "error"); }
+      if (isNew) App.Router.go("tasks", "proj:" + saved.id);
       App.UI.toast(isNew ? "项目已创建" : "项目已更新");
       App.render();
-    } catch (e) { App.UI.toast(e.message, "error"); }
+    } catch (e) { onFailure(e); }
   };
 
   m.foot.querySelector("[data-save]").addEventListener("click", async event => {
@@ -332,7 +348,8 @@ function openProjectModal(proj) {
         okText: "删除", danger: true,
       });
       if (!ok) return;
-      await App.DB.deleteProject(proj.id);
+      try { await App.DB.deleteProject(proj.id, proj.revision ?? 0); }
+      catch (err) { return onFailure(err); }
       m.close();
       App.UI.toast("项目已删除");
       App.render();

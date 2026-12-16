@@ -35,5 +35,8 @@ async function suite(file) {
 }
 
 (async () => {
-  for (const file of ["server/_apitest.js", "_regression.js", "_llmtest.js", "test/workflow.js"]) await suite(file);
+  const files = ["server/_apitest.js", "_regression.js", "_llmtest.js", "test/workflow.js", "test/collaboration.js", "test/transactions.js"];
+  if (process.argv[2] === "--load") return suite("test/load.js");
+  if (process.argv[2] === "--collaboration") return suite("test/collaboration.js");
+  for (const file of files) await suite(file);
 })().catch(err => { console.error(err); process.exitCode = 1; });

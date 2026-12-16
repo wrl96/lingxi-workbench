@@ -91,13 +91,12 @@ async function toggleTaskDone(taskId) {
   let colId;
   if (t.colId === "col_done") {
     colId = (S.columns[1] || S.columns[0]).id;
-    App.UI.toast("已恢复为进行中");
   } else {
     colId = "col_done";
-    App.UI.toast("任务已完成 🎉");
   }
   try {
-    await App.DB.updateTask(t.id, { colId });
+    await App.DB.updateTask(t.id, { colId }, t.revision ?? 0);
+    App.UI.toast(colId === "col_done" ? "任务已完成" : "已恢复为进行中");
   } catch (e) { App.UI.toast(e.message, "error"); }
   App.render();
 }
@@ -380,7 +379,7 @@ const projectsView = {
         const ok = await App.UI.confirm({ title: "删除项目", text: `确定删除「${p.name}」吗？项目下的任务、评论、文件将全部删除。`, okText: "删除", danger: true });
         if (!ok) return;
         try {
-          await App.DB.deleteProject(p.id);
+          await App.DB.deleteProject(p.id, p.revision ?? 0);
           App.UI.toast("项目已删除"); App.render();
         } catch (err) {
           App.UI.toast(err.message || "删除失败", "error");
@@ -425,20 +424,13 @@ const tasksView = {
       S.projects.map((p) => `<option value="${p.id}" ${f.proj === p.id ? "selected" : ""}>${App.escapeHtml(p.name)}</option>`).join("");
 
     const priName = { high: "高", mid: "中", low: "低" };
-    const userOpts = (() => {
-      const map = new Map();
-      if (S.user) map.set(S.user.id, `${S.user.displayName}（我）`);
-      S.members.forEach((mm) => { if (mm.user && !map.has(mm.userId)) map.set(mm.userId, mm.user.displayName); });
-      return [{ value: "", label: "未分配" }].concat([...map.entries()].map(([v, l]) => ({ value: v, label: l })));
-    })();
-    const userSel = task => !task.permissions.edit ? `<option>${WorkflowUI.names([task.assigneeId])}</option>` : userOpts.filter(o => task.projectId
-      ? S.members.some(m => m.projectId === task.projectId && m.userId === o.value && m.role !== "viewer")
-      : o.value === S.user.id).map((o) => `<option value="${o.value}" ${o.value === task.assigneeId ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
+    const userSel = task => !task.permissions.edit ? `<option>${WorkflowUI.names([task.assigneeId])}</option>` :
+      WorkflowUI.assigneeOptions([task]).map(o => `<option value="${escapeHtml(o.value)}" ${o.value === task.assigneeId ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
     const msName = (id) => { const ms = S.milestones.find((x) => x.id === id); return ms ? ms.title : ""; };
 
     const tableRows = this.mode !== "table" ? "" : tasks.map((t) => `
       <tr data-task="${t.id}">
-        <td style="width:34px"><input type="checkbox" data-batch="${t.id}" ${t.permissions.edit ? "" : "disabled"} ${this.selected.has(t.id) ? "checked" : ""} style="width:16px;height:16px;accent-color:var(--primary)"></td>
+        <td style="width:34px"><input type="checkbox" aria-label="选择 ${escapeHtml(t.title)}" data-batch="${t.id}" ${t.permissions.edit ? "" : "disabled"} ${this.selected.has(t.id) ? "checked" : ""} style="width:16px;height:16px;accent-color:var(--primary)"></td>
         <td class="ellipsis" style="max-width:230px;cursor:pointer;font-weight:500" data-open>
           ${escapeHtml(t.title)}
           ${(t.dependencies || []).length ? `<span class="tag tag-accent" title="有 ${t.dependencies.length} 个前置任务">${App.ICONS.link}${t.dependencies.length}</span>` : ""}
@@ -456,7 +448,7 @@ const tasksView = {
       <span class="small muted">批量：</span>
       <select class="select" ${tasks.some(t => t.projectId) ? "hidden" : ""} data-batchact="colId" style="padding:5px 24px 5px 9px;font-size:12px"><option value="">状态…</option>${S.columns.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("")}</select>
       <select class="select" data-batchact="priority" style="padding:5px 24px 5px 9px;font-size:12px"><option value="">优先级…</option><option value="high">高</option><option value="mid">中</option><option value="low">低</option></select>
-      <select class="select" data-batchact="assigneeId" style="padding:5px 24px 5px 9px;font-size:12px"><option value="">负责人…</option>${userOpts.slice(1).map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join("")}</select>
+      <select class="select" data-batchact="assigneeId" aria-label="批量指定责任人" style="padding:5px 24px 5px 9px;font-size:12px"></select>
       <button class="btn btn-sm btn-danger" data-batchdel>${App.ICONS.trash}删除</button>
       <button class="btn btn-sm" data-batchclear>取消选择</button>
     </div>`;
@@ -513,7 +505,15 @@ const tasksView = {
       bar.hidden = this.selected.size === 0;
       const cnt = bar.querySelector("[data-batchcount]");
       if (cnt) cnt.textContent = this.selected.size;
+      if (!this.selected.size) return;
+      const selected = S.tasks.filter(task => this.selected.has(task.id));
+      const people = WorkflowUI.assigneeOptions(selected);
+      const select = bar.querySelector("[data-batchact=assigneeId]");
+      select.disabled = !people.length;
+      select.innerHTML = `<option value="">${people.length ? "责任人…" : "无共同可选成员"}</option>` +
+        people.map(o => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("");
     };
+    updateBatchBar();
     el.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => {
       const a = b.dataset.act;
       if (a === "new") openTaskModal(null, { defaults: { projectId: this.filter.proj === "all" ? null : this.filter.proj } });
@@ -559,24 +559,43 @@ const tasksView = {
     el.querySelectorAll("[data-f]").forEach((c) => c.addEventListener("change", async () => {
       const id = c.dataset.id, f = c.dataset.f;
       const val = (f === "assigneeId" && !c.value) ? null : c.value;
-      try { await App.DB.updateTask(id, { [f]: val }); App.UI.toast("已更新"); } catch (e) { App.UI.toast(e.message, "error"); }
+      try {
+        await App.DB.updateTask(id, { [f]: val });
+        App.UI.toast("已更新");
+      } catch (e) {
+        if (e.stale) {
+          try { await App.DB.bootstrap(); } catch { App.UI.toast("刷新失败，请重新加载页面", "error"); }
+        }
+        App.UI.toast(e.message, "error");
+      }
       App.render();
     }));
     /* 批量选择与操作 */
+    const runBatch = async (label, action) => {
+      const items = S.tasks.filter(t => this.selected.has(t.id));
+      el.querySelectorAll("[data-batch], [data-batchbar] button, [data-batchact]").forEach(control => control.disabled = true);
+      const failures = [];
+      for (const task of items) {
+        try { await action(task.id, task.revision ?? 0); } catch (err) { failures.push(err); }
+      }
+      let message = `已${label} ${items.length - failures.length} 项`;
+      if (failures.length) {
+        message += `，${failures.length} 项需核对。${failures[0].message}`;
+        try { await App.DB.bootstrap(); } catch { message += "，请刷新核对"; }
+      }
+      App.UI.toast(message, failures.length ? "error" : "success");
+      this.selected.clear();
+      App.render();
+    };
     el.querySelectorAll("[data-batch]").forEach((c) => c.addEventListener("change", () => {
       if (c.checked) this.selected.add(c.dataset.batch); else this.selected.delete(c.dataset.batch);
       updateBatchBar();
     }));
     el.querySelectorAll("[data-batchact]").forEach((s) => s.addEventListener("change", async () => {
       const f = s.dataset.batchact;
-      const val = (f === "assigneeId" && !s.value) ? null : s.value;
-      let n = 0;
-      for (const id of this.selected) {
-        try { await App.DB.updateTask(id, { [f]: val }); n++; } catch (e) { /* 忽略单项失败 */ }
-      }
-      App.UI.toast(`已更新 ${n} 项，失败 ${this.selected.size - n} 项`);
-      this.selected.clear();
-      App.render();
+      const val = s.value;
+      if (!val) return;
+      await runBatch("更新", (id, version) => App.DB.updateTask(id, { [f]: val }, version));
     }));
     const delBtn = el.querySelector("[data-batchdel]");
     if (delBtn) {
@@ -584,11 +603,7 @@ const tasksView = {
         const n = this.selected.size;
         const ok = await App.UI.confirm({ title: "批量删除", text: `确定删除选中的 ${n} 个任务吗？关联评论/时间记录将一并删除。`, okText: "删除", danger: true });
         if (!ok) return;
-        let done = 0;
-        for (const id of this.selected) { try { await App.DB.deleteTask(id); done++; } catch (e) {} }
-        App.UI.toast(`已删除 ${done} 项`);
-        this.selected.clear();
-        App.render();
+        await runBatch("删除", App.DB.deleteTask);
       });
     }
     const clearBtn = el.querySelector("[data-batchclear]");
