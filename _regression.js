@@ -93,7 +93,7 @@ function makeFrontCtx(token) {
   ok(App.DB.state.projects.length >= 1 && App.DB.state.tasks.length >= 4, "bootstrap 拉取数据完整");
   ok(App.DB.state.user.role === "owner", "当前用户信息正确");
 
-  const { schedule, byDeadline } = vm.runInContext("WorkflowUI", f1.ctx);
+  const { schedule, byDeadline, status: workflowStatus, returnNote } = vm.runInContext("WorkflowUI", f1.ctx);
   const plan = { startDate: "2026-05-01", dueDate: "2026-05-10" };
   for (const [day, expected] of [["01", 0], ["03", 0], ["04", 1], ["07", 2], ["10", 3], ["11", 4]]) {
     ok(schedule(plan, "2026-05-" + day).index === expected, "时间进度分组 " + day);
@@ -102,6 +102,12 @@ function makeFrontCtx(token) {
   ok(schedule({ ...plan, colId: "col_done" }, "2026-05-11").index === 6, "已完成分组优先");
   ok(schedule({ ...plan, dueDate: "" }, "2026-05-11").index === 7, "未排期分组");
   ok([{}, plan, { dueDate: "2026-05-09" }].sort(byDeadline)[1] === plan, "按截止日期排序，未排期置后");
+  const revision = { colId: "col_doing", history: [{ action: "退回修改", content: "旧意见" },
+    { action: "退回修改", content: "补充凭证" }, { action: "更新进展" }] };
+  ok(returnNote(revision).content === "补充凭证" && workflowStatus(revision) === "需修改", "退回后突出最后一轮意见");
+  const pending = { ...revision, colId: "col_review", permissions: { review: true } };
+  ok(!returnNote(pending) && workflowStatus(pending) === "待我验收", "重新提交后仅提示派发人验收");
+  ok(workflowStatus({ ...pending, permissions: { review: false } }) === "待验收", "其他参与人只显示待验收");
 
   // 创建任务（前端 API → 后端 → 内存）
   const t = await App.DB.createTask({ title: "端到端测试任务", projectId: App.DB.state.projects[0].id, priority: "high" });

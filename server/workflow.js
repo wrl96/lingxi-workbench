@@ -120,8 +120,10 @@ function announce(task, user, title, message = "") {
   }
 }
 
-function record(task, user, action, content = "") {
-  task.history.push({ userId: user.id, action, content, createdAt: now() });
+function record(task, user, action, content = "", percent) {
+  const event = { userId: user.id, action, content, createdAt: now() };
+  if (percent != null) event.percent = percent;
+  task.history.push(event);
 }
 
 function saveTask(user, body, current) {
@@ -197,14 +199,18 @@ function transition(user, task, body) {
   const labels = { progress: "更新进展", submit: "提交验收", approve: "验收通过", reject: "退回修改" };
   check(Object.hasOwn(labels, action), "操作无效");
   check(rights[action === "approve" || action === "reject" ? "review" : action], "当前状态或身份不允许此操作", 403);
-  if (action === "progress") {
-    check(content, "请填写进展");
-    task.progress = content;
+  const reportsProgress = action === "progress" || action === "submit";
+  if (reportsProgress) {
+    if (action === "progress") check(content, "请填写进展");
     if (body.percent != null) {
-      check(Number.isInteger(body.percent) && body.percent >= 0 && body.percent <= 100, "进度应为 0 至 100");
+      check(Number.isInteger(body.percent) && body.percent >= 0 && body.percent <= 100, "请输入 0 至 100 的整数进度");
       task.percent = body.percent;
     }
-  } else if (action === "submit") {
+    if (content) task.progress = content;
+  } else if (body.submittedAt != null) {
+    check(body.submittedAt === task.submittedAt, "任务已重新提交，请查看最新内容后再验收", 409);
+  }
+  if (action === "submit") {
     task.colId = "col_review";
     task.submittedAt = now();
     task.submittedBy = user.id;
@@ -212,13 +218,13 @@ function transition(user, task, body) {
     task.colId = "col_done";
     task.completedAt = now();
     task.confirmedBy = user.id;
-  } else {
+  } else if (action === "reject") {
     check(content, "请填写退回原因");
     task.colId = "col_doing";
     task.submittedAt = null;
     task.submittedBy = null;
   }
-  record(task, user, labels[action], content);
+  record(task, user, labels[action], content, reportsProgress ? task.percent : null);
   announce(task, user, labels[action], content);
   return task;
 }
