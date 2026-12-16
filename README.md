@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**一个前后端一体、零外部依赖、原生全中文的开源协作工作台。**
+**基于原生 JavaScript、Node.js 与 PostgreSQL 的中文项目协作工作台。**
 
 一个人用它管项目，一群人用它协同办公。
 
@@ -16,18 +16,11 @@
 
 灵犀工作台把项目管理里最常用的一整套能力——**任务、看板、甘特图、日历、目标、知识库、客户、想法、画布、文件**——做进一个开箱即用的网页应用。
 
-它的特别之处在于「轻」：
-
-- **后端只用 Node.js 标准库**（`node:http`），没有任何 npm 依赖；
-- **前端是纯原生 JS + 内联 SVG**，没有框架、没有打包编译步骤；
-- **数据写在本地一个 JSON 文件里**，备份和迁移就是复制一个文件；
-- **界面全中文、零翻译腔**，深色 / 浅色主题一键切换。
-
-下载源码 → `node server/server.js` → 打开浏览器，就能用。想邀请朋友一起协作？建个项目、发个邀请就行。
-
----
+这是 [上游灵犀工作台](https://github.com/shiqiaoshangxue/lingxi-workbench) 的二次开发版本。保留已有界面和工具，项目协作改为团队派发、执行反馈、派发人验收和只读抄送。见[审计与验收记录](docs/engineering-review.md)。
 
 ## 动态演示
+
+以下动图和截图来自上游旧版。项目工作流与时间看板以本版说明为准。
 
 ### 总览 · 看板 · 甘特 · Agent 周报联动
 
@@ -50,32 +43,29 @@
 ## 特性
 
 - 🇨🇳 **全中文界面**：从菜单到提示语，原生中文，无翻译腔。
-- 🪶 **零依赖、零构建**：后端仅用 Node 标准库，前端纯原生 JS。无需 `npm install`、无需打包，下载即跑。
-- 🎨 **精致设计**：字节跳动风格视觉，圆角卡片、柔和阴影、渐变与微动效；深色 / 浅色双主题一键切换。
-- 🔁 **完整的项目管理闭环**：任务（列表 / 表格双视图、子任务、依赖、里程碑）· 看板拖拽 · 甘特图排期 · 日历 · 目标（OKR）· 时间追踪 · Markdown 知识库 · 工时报告。
-- 👥 **多用户协作**：注册即成为管理员 → 建项目 → 邀请成员 → 分配角色（负责人 / 可编辑 / 只读）；任务分配与评论触发站内通知；项目负责人可从卡片右上角一键归档或删除项目。
+- **项目协作**支持设置负责人、成员、只读抄送人和项目起止日期。点击项目即可按截止日期查看任务。
+- **任务派发**记录派发人、责任人、协同人、工作要求、评论和进展。责任人或项目负责人提交后，由派发人确认完成或写明原因退回。
+- **时间进度看板**按角色和项目筛选，显示有任务的时间分组、逾期、待验收、已完成和未排期。
 - 💡 **团队工具箱**：想法投票、SWOT / 精益等 7 种画布、客户管理、回顾复盘一应俱全。
 - 🤖 **内置 Agent 助手**：一键周报、逾期扫描、跨实体联动分析（健康诊断 / 依赖链 / 负载 / 风险雷达），并支持**自然语言对话驱动操作**——可对接 LLM，说人话就能建任务、改状态、查进度。
-- 🗄 **数据自托管**：所有数据落在本地 `db.json`，无第三方云服务，数据不出本机。
-
----
+- **本机存储**使用 PostgreSQL 和本地附件目录。可选的模型服务和邮件会将相关内容发送到指定的外部服务，使用前请核对配置。
 
 ## 快速开始
 
-要求 **Node.js 18+**（推荐 20+）。
+使用 Node.js 24、npm、Docker 与 Compose v2。在仓库根目录执行以下命令。已有 `.env` 的开发环境请跳过生成密码这一步，复用原密码。
 
-```bash
-git clone https://github.com/shiqiaoshangxue/lingxi-workbench.git
-cd lingxi-workbench
-node server/server.js
+```sh
+npm ci
+node -e "require('node:fs').writeFileSync('.env', 'PGPASSWORD=' + require('node:crypto').randomBytes(32).toString('hex') + '\n', { flag: 'wx', mode: 0o600 })"
+docker compose up -d --wait postgres
+npm start
 ```
 
-浏览器打开 `http://localhost:3000`，**第一个注册的账号自动成为系统管理员**。
+浏览器访问 [本地项目页](http://127.0.0.1:3000/#/projects)。空库首位注册用户是系统管理员。多角色联调请用不同浏览器配置文件注册不同账号，在项目中选择人员。已迁移的账号可以用原密码登录，侧栏底部可退出。
 
-> 自定义端口：`PORT=8080 node server/server.js`
-> 数据文件：`server/data/db.json`（删除该文件即清空全部数据）
+数据库只绑定 `127.0.0.1:55439`，端口可在 `.env` 通过 `PGPORT` 修改。数据保存在 Compose 命名卷中。再次启动只需执行最后两条命令。
 
----
+在另一个终端运行 `npm test`，会在本地数据库实例上新建并回收临时测试库和独立文件目录。测试账号需有建库权限。请勿单独启动测试脚本或删除开发数据卷。
 
 ## 应用场景
 
@@ -96,7 +86,7 @@ node server/server.js
 
 ![我的工作台](docs/screenshots/dashboard.png)
 
-### 看板 · 拖拽流转
+### 上游旧版看板
 
 ![看板](docs/screenshots/kanban.png)
 
@@ -140,8 +130,8 @@ node server/server.js
 | ---- | -------- | -------- | -------- |
 | 🏠 我的工作台 | `?v=dashboard` | `js/views.js` | 个人总览页。展示今日任务（到期 / 逾期 / 进行中）、本周专注时长、目标进度概览、最近笔记与项目动态，打开即知「今天该干嘛」。 |
 | 📁 项目 | `?v=projects` | `js/views.js` | 项目管理主页。项目卡片网格，含进度条、状态（进行中 / 已归档）、颜色标签；卡片右上角常显编辑 / 删除图标（仅对项目负责人可见），可新建 / 编辑 / 归档 / 删除项目，进入项目详情邀请成员并设置角色（负责人 / 可编辑 / 只读）。 |
-| ✅ 任务 | `?v=tasks` | `js/views.js` | 任务中心。列表视图与表格视图（表格支持批量编辑）双模式；字段含标题、所属项目、看板列、负责人、优先级（高 / 中 / 低）、标签、开始 / 截止日期、子任务、前置依赖、归属里程碑、描述；支持筛选与搜索。 |
-| 🗂 看板 | `?v=kanban` | `js/views.js` | 可视化流转。拖拽任务卡片改变状态；看板列可自定义（新增 / 重命名 / 删除 / 清空）；卡片显示优先级与负责人。 |
+| ✅ 任务 | `?v=tasks` | `js/views.js` | 任务中心。列表视图与表格视图（表格支持批量编辑）双模式；字段含标题、所属项目、派发人、责任人、协同人、抄送人、优先级（高 / 中 / 低）、标签、开始 / 截止日期、子任务、前置依赖、归属里程碑、描述；支持筛选与搜索。 |
+| 🗂 看板 | `?v=kanban` | `js/views.js` | 可按责任人、派发人、协同人、抄送和待我验收筛选，按排期自动分组。 |
 
 ### 规划
 
@@ -195,107 +185,33 @@ node server/server.js
 - **对接大模型（自然语言操作的核心）**：在「Agent → 配置与日志」填入 DeepSeek / OpenAI / 自定义兼容 API 的 Key 与模型后即可启用。启用后，Agent 通过 **function-calling** 真正理解你的口语化指令：
 
   - 大模型负责"听懂话 + 选工具 + 填参数"，后端工具注册表负责"读数据 / 改数据 / 查权限"
-  - 上下文里**只暴露当前用户「可写」的项目**，避免 Agent 把任务误挂到你没权限的项目上；若没有可写项目，任务会创建为「未分配」状态，保证"说建就建"
-  - **read / safe 级工具**（如列出逾期、发送通知）直接执行
-  - **write 级工具**（创建 / 移动 / 更新任务）只生成确认按钮，**你点击后才生效**——防止模型误改，安全不变
-  - 任何网络错误 / 超时 / 未配置都会**自动降级**回确定性模式（基于真实数据，无幻觉）
-  - 配置项含「每日调用上限」，超量自动停用 LLM 路径
-
-**DeepSeek 配置示例**（最容易填错的两处）：
-
-| 配置项 | 正确值 | 常见错误 |
-| --- | --- | --- |
-| Provider | `deepseek` 或 `custom` | — |
-| Base URL | `https://api.deepseek.com/v1` | 误填 `…/anthropic`（DeepSeek 无此路径，会导致每次 404 降级） |
-| 模型名 | `deepseek-v4-flash`（或 `deepseek-v4-pro`） | 误带日期后缀如 `DeepSeek-V4-Flash-0731`（服务端不识别） |
-| API Key | 以 `sk-` 开头的 DeepSeek 密钥 | — |
-
-> 若填入后 Agent 仍"听不懂人话"，先排查：① Base URL 是否含 `/v1`；② 模型名是否被正确识别；③ 网络是否可达。DeepSeek V4 带推理（reasoning），首响常需 20–30 秒，本系统已预留 60 秒超时，请勿误判为卡死。
-
----
+  - 模型可接收当前用户可见的项目和任务摘要、相关人员及聊天上下文。只读查询可直接执行，任务变更与发送通知需要点击确认。确认时服务端重新检查权限。
+  - 接口需要 HTTPS。未配置或请求失败时，助手可使用本机的确定性处理逻辑。
 
 ## 部署
 
-> 应用默认监听 `3000` 端口。启动后访问 `http://localhost:3000` 即可；在其它设备上访问时，把 `localhost` 换成运行服务的那台机器的 IP 就行。
+当前按本机测试配置运行。PostgreSQL 使用 Docker，Node 在宿主机运行。可单独构建可选的本机应用镜像，在默认目录名 `lingxi-workbench` 下执行以下命令。
 
-### 方式一：本地运行（最常用）
-
-在自己机器上克隆代码后直接启动，无需任何安装步骤：
-
-```bash
-node server/server.js
+```sh
+docker compose --profile container build lingxi
+npm run test:image
 ```
 
-- 本机访问：`http://localhost:3000`
-- 同一局域网内的其它设备访问：把 `localhost` 换成**你这台机器**的内网 IP，例如 `http://192.168.1.10:3000`
-
-### 方式二：Docker 一键部署
-
-```bash
-docker compose up -d
-```
-
-数据持久化在 `./data` 卷中，启动后访问 `http://localhost:3000`。
-
-### 方式三：生产环境（对外提供服务）
-
-若要让公网用户访问，建议：
-
-1. 用 Nginx 等做反向代理；
-2. 配置 HTTPS 证书；
-3. 让服务监听 `0.0.0.0` 并对外开放对应端口。
-
-由于采用 AGPL-3.0，对外提供网络服务时需向使用者提供对应源码——本仓库源码已开源，满足该要求。
-
----
+若要本机容器化试运行，先停止宿主机的应用进程，再执行 `docker compose --profile container up -d --wait`。两种方式使用同一个数据库和 `server/data`。宿主机目录需允许容器内的 node 用户读写。请勿同时启动两个应用实例。
 
 ## 技术架构
 
-```
-浏览器 (原生 JS SPA)
-      │  fetch /api/*  (Bearer Token)
-      ▼
-Node.js 零依赖后端 (node:http)
-      │  数据访问层
-      ▼
-JSON 文件存储 (server/data/db.json，原子写入)
-```
+| 模块 | 职责 |
+| --- | --- |
+| `js/core.js`、`js/workflow.js` | 请求、界面状态、时间分组与任务详情 |
+| `js/views.js`、`js/views-modal.js`、`js/views-extra.js` | 项目、任务、看板、资源与弹窗 |
+| `server/server.js` | HTTP 接口、静态资源与请求分发 |
+| `server/db.js`、`server/workflow.js` | 身份验证、可见范围、任务流转与通知 |
+| `server/storage.js`、`server/schema.sql` | 数据导入、PostgreSQL 事务、约束与索引 |
+| `server/agent.js`、`server/mail.js` | 助手、定时规则和可选邮件 |
+| `test/run.js` | 隔离数据库与临时目录中的回归测试 |
 
-- **前端**：单页应用，路由 / 状态 / 视图渲染全部手写，图标与图表为内联 SVG，无任何 CDN 或外部框架。
-- **后端**：~25 个 REST 端点，JWT 风格 Token 认证，基于角色的权限校验（owner / editor / viewer）。
-- **存储**：JSON 文件 + 原子写入（rename 重试）+ 写队列，零数据库依赖。
-
-### 目录结构
-
-```
-workbench/
-├── index.html              # 前端入口
-├── css/style.css           # 设计系统
-├── js/                     # 前端（原生 JS）
-│   ├── icons.js            # 内联 SVG 图标
-│   ├── core.js             # API 客户端 + 数据模型 + 统计 + Markdown + 画布模板
-│   ├── ui.js               # Toast / 弹窗 / 确认 / 下拉
-│   ├── views-modal.js      # 弹窗视图（任务 / 项目 / 目标 / 笔记 / 日志）
-│   ├── views.js            # 基础视图
-│   ├── views-extra.js      # 扩展视图（甘特 / 日历 / 客户 / 想法 / 画布 / 里程碑 / 文件 / 通知 / 回顾 / 报告）
-│   ├── agent-chat.js       # AgentChat 全局聊天引擎（悬浮窗与 Agent 视图共用）
-│   ├── views-agent.js      # Agent 助手视图
-│   └── app.js              # 入口（登录门禁 + 路由 + 搜索 + 主题 + Agent 悬浮窗）
-├── server/                 # 后端（零依赖 node:http）
-│   ├── server.js           # 路由 + 认证 + 静态托管 + 文件上传 + CSV + 报告 + SMTP
-│   ├── db.js               # JSON 文件存储 + 原子写入 + 权限辅助
-│   ├── agent.js            # Agent 引擎（工具注册表 + 技能库 + cron 调度 + LLM function-calling）
-│   ├── mail.js             # 零依赖 SMTP 客户端
-│   └── _apitest.js         # 后端 API 冒烟测试
-├── Dockerfile              # 容器化部署（node:20-alpine）
-├── docker-compose.yml      # 一键部署
-├── _regression.js          # 端到端回归测试（启动真实服务走通全链路）
-├── _apicheck.js            # 前后端接口一致性检查
-├── LICENSE                 # AGPL-3.0
-└── README.md
-```
-
----
+首次启动且没有初始化记录时自动导入 `server/data/db.json`。原文件不会随新版本更新。签名密钥与附件仍保存在 `server/data`。迁移、备份和回退请见[审计与验收记录](docs/engineering-review.md)。
 
 ## REST API 一览
 
@@ -307,6 +223,7 @@ workbench/
 | ---- | ---- | ---- |
 | POST | `/api/auth/register` | 注册账号（首个注册者自动成为系统管理员） |
 | POST | `/api/auth/login` | 登录获取 Token |
+| POST | `/api/auth/logout` | 注销当前会话 |
 | GET | `/api/me` | 获取当前用户信息 |
 | POST | `/api/profile` | 修改昵称 / 邮箱 |
 | GET | `/api/bootstrap` | 一次性拉取当前用户可见的全部数据 |
@@ -325,10 +242,11 @@ workbench/
 
 | 方法 | 路径 | 说明 |
 | ---- | ---- | ---- |
-| GET / POST | `/api/columns` | 看板列列表 / 新建列 |
+| GET / POST | `/api/columns` | 兼容个人任务的状态列表 / 新建列 |
 | PUT / DELETE | `/api/columns/:id` | 更新 / 删除列 |
 | GET / POST | `/api/tasks` | 任务列表 / 新建任务 |
 | PUT / DELETE | `/api/tasks/:id` | 更新 / 删除任务 |
+| POST | `/api/tasks/:id/transition` | progress / submit / approve / reject |
 | GET / POST | `/api/timeLogs` | 工时日志列表 / 记录工时 |
 | DELETE | `/api/timeLogs/:id` | 删除工时记录 |
 
@@ -389,39 +307,8 @@ workbench/
 
 ## 参与贡献
 
-欢迎 Issue、PR 和使用反馈！
-
-- **提 Bug / 建议**：开 Issue，尽量附上复现步骤或截图。
-- **提交代码**：Fork → 新建分支 → 提交 → PR。
-- **代码风格**：保持「零依赖、零构建」原则——不要引入 npm 包或前端框架；新增后端端点请同步更新前端 `core.js` 的 `App.DB.api.*`。
-- **本地自检**：
-  ```bash
-  node server/_apitest.js     # 后端接口冒烟
-  node _apicheck.js           # 前后端接口一致性
-  node _regression.js         # 端到端回归
-  ```
-
----
-
-## 路线图
-
-- [x] 补充界面截图（9 张）与动态演示（GIF ×2：总览 + 自然语言操作）
-- [ ] 补充短视频演示（操作教程类）
-- [ ] WebDAV / 网盘自动备份
-- [ ] 实时协作（WebSocket 通知）
-- [ ] 移动端 PWA 适配
-- [ ] 更多画布模板与报表维度
-- [ ] 插件 / 扩展机制
-
----
+按 [AGENTS.md](AGENTS.md) 开发。在 fork 内使用独立功能分支，运行测试，提交 PR 并合并。服务器发布由本机验收结果单独决定。
 
 ## 许可
 
 本项目以 **GNU Affero General Public License v3.0（AGPL-3.0）** 协议开源，详见 [`LICENSE`](./LICENSE)。
-
-代码均为原创实现（JavaScript + Node 标准库，零外部依赖）。设计上借鉴了项目管理领域常见的通用模式，实现完全独立。
-
-> **AGPL-3.0 合规要点**
-> - 个人 / 团队内部使用：几乎零义务。
-> - 对外提供网络服务（让别人通过浏览器访问你部署的工作台）：必须向使用者提供对应源码——本仓库即满足该要求。
-> - 分发 / 销售：必须以 AGPL-3.0 提供完整源码。
