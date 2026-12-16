@@ -14,6 +14,8 @@ const escapeHtml = (s) =>
 
 const pad2 = (n) => String(n).padStart(2, "0");
 
+const isActiveTask = task => !["col_done", "col_review"].includes(task.colId);
+
 const todayStr = () => {
   const d = new Date();
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
@@ -98,22 +100,29 @@ const API = (() => {
   const TOKEN_KEY = "lingxi-token";
   let token = localStorage.getItem(TOKEN_KEY) || null;
 
-  async function request(method, path, body) {
+  async function request(method, path, body, format) {
     const res = await fetch(path, {
       method,
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
+    if (res.ok && format === "blob") return res.blob();
+    if (res.ok && format === "text") return res.text();
     let data = null;
     try { data = await res.json(); } catch (e) { data = null; }
     if (!res.ok) {
+      if (res.status === 401 && token && !path.startsWith("/api/auth/")) {
+        localStorage.removeItem(TOKEN_KEY);
+        token = null;
+        location.replace(location.pathname);
+      }
       const err = new Error((data && data.error) || `请求失败(${res.status})`);
       err.status = res.status;
       throw err;
     }
     return data;
   }
-  const get = (p) => request("GET", p);
+  const get = (p, format) => request("GET", p, undefined, format);
   const post = (p, b) => request("POST", p, b || {});
   const put = (p, b) => request("PUT", p, b || {});
   const del = (p) => request("DELETE", p);
@@ -158,11 +167,7 @@ const DB = (() => {
   const updateProject = async (id, body) => { const d = await API.put(`/api/projects/${id}`, body); upsert("projects", d); return d; };
   const deleteProject = async (id) => {
     await API.del(`/api/projects/${id}`);
-    state.projects = state.projects.filter((x) => x.id !== id);
-    ["tasks", "timeLogs", "comments", "files", "ideas", "milestones", "events", "canvas"].forEach((c) => {
-      state[c] = state[c].filter((x) => x.projectId !== id);
-    });
-    state.members = state.members.filter((m) => m.projectId !== id);
+    await bootstrap();
   };
   const addMember = async (projectId, userId, role) => { await API.post(`/api/projects/${projectId}/members`, { userId, role }); };
   const removeMember = async (projectId, userId) => { await API.del(`/api/projects/${projectId}/members/${userId}`); };
@@ -237,15 +242,10 @@ const DB = (() => {
 
   /* ---- CSV / 报告 / 邮件 ---- */
   const importCsv = async (csv, projectId) => API.post("/api/import-csv", { csv, projectId });
-  const exportCsv = async () => {
-    const res = await API.get("/api/tasks/export.csv");
-    // API.get 会尝试 JSON.parse；这里返回原始 blob
-    const r = await fetch("/api/tasks/export.csv", { headers: { Authorization: "Bearer " + API.token } });
-    return await r.text();
-  };
+  const exportCsv = () => API.get("/api/tasks/export.csv", "text");
   const reports = () => API.get("/api/reports");
   const getMailConfig = () => API.get("/api/mail/config");
-  const saveMailConfig = (cfg) => API.post("/api/mail/config", { llm: undefined, ...cfg });
+  const saveMailConfig = (cfg) => API.post("/api/mail/config", cfg);
   const testMail = () => API.post("/api/mail/test");
 
   return {
@@ -273,11 +273,11 @@ const Stats = {
   doneTasks() { return DB.state.tasks.filter((t) => t.colId === "col_done"); },
   todayTasks() {
     const t = todayStr();
-    return DB.state.tasks.filter((x) => x.dueDate === t && x.colId !== "col_done");
+    return DB.state.tasks.filter((x) => x.dueDate === t && isActiveTask(x));
   },
   overdueTasks() {
     const t = todayStr();
-    return DB.state.tasks.filter((x) => x.dueDate && x.dueDate < t && x.colId !== "col_done");
+    return DB.state.tasks.filter((x) => x.dueDate && x.dueDate < t && isActiveTask(x));
   },
   projectProgress(pid) {
     const tasks = DB.state.tasks.filter((t) => t.projectId === pid);
@@ -360,4 +360,4 @@ const Router = {
 };
 
 window.App = { DB, Stats, Router, API, mdRender, mdPreview, fmtDate, fmtDur, fmtDurShort, fmtSize,
-  todayStr, daysUntil, uid, escapeHtml, dateStr, PROJ_COLORS, NOTE_COLORS, CANVAS_TYPES, PRIORITY, ICONS, debounce, clamp };
+  isActiveTask, todayStr, daysUntil, uid, escapeHtml, dateStr, PROJ_COLORS, NOTE_COLORS, CANVAS_TYPES, PRIORITY, ICONS, debounce, clamp };

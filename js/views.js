@@ -62,9 +62,9 @@ const v = {
     const p = App.PRIORITY[level] || App.PRIORITY.mid;
     return `<span class="pri ${p.cls}">${p.label}</span>`;
   },
-  due(s) {
+  due(s, active) {
     if (!s) return "";
-    const d = App.daysUntil(s);
+    const d = active ? App.daysUntil(s) : null;
     let cls = "";
     if (d !== null && d < 0) cls = "overdue";
     return `<span class="k-due ${cls}">${App.ICONS.calendar}<span>${App.fmtDate(s)}${d !== null && d < 0 ? " · 已逾期" : ""}</span></span>`;
@@ -87,6 +87,7 @@ async function toggleTaskDone(taskId) {
   const S = App.DB.state;
   const t = S.tasks.find((x) => x.id === taskId);
   if (!t) return;
+  if (t.projectId) return openTaskModal(t);
   let colId;
   if (t.colId === "col_done") {
     colId = (S.columns[1] || S.columns[0]).id;
@@ -108,9 +109,9 @@ const dashboardView = {
   render() {
     const S = App.DB.state;
     const today = App.todayStr();
-    const todayTasks = S.tasks.filter((t) => t.dueDate === today && t.colId !== "col_done");
-    const doingTasks = S.tasks.filter((t) => t.colId !== "col_done").sort((a, b) => (a.dueDate || "9999") < (b.dueDate || "9999") ? -1 : 1);
-    const overdue = S.tasks.filter((t) => t.dueDate && t.dueDate < today && t.colId !== "col_done");
+    const todayTasks = S.tasks.filter((t) => t.dueDate === today && App.isActiveTask(t));
+    const doingTasks = S.tasks.filter(App.isActiveTask).sort(WorkflowUI.byDeadline);
+    const overdue = S.tasks.filter((t) => t.dueDate && t.dueDate < today && App.isActiveTask(t));
     const doneCnt = S.tasks.filter((t) => t.colId === "col_done").length;
     const week = App.Stats.weekTime();
     const weekMin = week.reduce((s, x) => s + x.minutes, 0);
@@ -153,7 +154,6 @@ const dashboardView = {
         <div class="page-actions">
           <button class="btn" data-act="new-log">${App.ICONS.clock}记录时间</button>
           <button class="btn" data-act="new-note">${App.ICONS.note}记笔记</button>
-          <button class="btn btn-primary" data-act="new-task">${App.ICONS.plus}新建任务</button>
         </div>
       </div>
 
@@ -264,8 +264,7 @@ const dashboardView = {
     el.querySelectorAll("[data-note]").forEach((row) => row.addEventListener("click", () => App.Router.go("note", row.dataset.note)));
     el.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => {
       const a = b.dataset.act;
-      if (a === "new-task") openTaskModal(null);
-      else if (a === "new-note") openNoteModal(null);
+      if (a === "new-note") openNoteModal(null);
       else if (a === "new-log") openLogModal();
       else if (a === "go-tasks") App.Router.go("tasks");
       else if (a === "go-timetrack") App.Router.go("timetrack");
@@ -282,16 +281,17 @@ function taskRowHtml(t, showDue = false) {
   const done = t.colId === "col_done";
   const mins = App.Stats.taskTime(t);
   return `
-    <div class="list-item" data-task="${t.id}">
-      <span class="check ${done ? "on" : ""}" data-check>${App.ICONS.check}</span>
+    <div class="list-item" role="button" tabindex="0" data-task="${t.id}">
+      ${t.projectId ? `<span class="tag ${done ? "tag-teal" : t.colId === "col_review" ? "tag-accent" : "tag-gray"}">${WorkflowUI.status(t)}</span>` : `<span class="check ${done ? "on" : ""}" data-check>${App.ICONS.check}</span>`}
       <div class="flex-1" style="min-width:0">
         <div class="li-title ellipsis" style="${done ? "text-decoration:line-through;color:var(--text-3)" : ""}">${App.escapeHtml(t.title)}</div>
         <div class="li-sub flex gap-8 flex-wrap" style="margin-top:2px">
           ${p ? `<span class="flex gap-4"><span class="proj-dot" style="background:${p.color}"></span>${App.escapeHtml(p.name)}</span>` : ""}
+          ${t.projectId ? `<span>责任人 ${WorkflowUI.names([t.assigneeId])}</span>${t.progress ? `<span class="ellipsis">${App.escapeHtml(t.progress.slice(0, 55))}</span>` : ""}` : ""}
           ${t.tags && t.tags.length ? t.tags.map((g) => `<span class="tag tag-gray">#${App.escapeHtml(g)}</span>`).join("") : ""}
         </div>
       </div>
-      ${showDue ? v.due(t.dueDate) : ""}
+      ${showDue ? v.due(t.dueDate, App.isActiveTask(t)) : ""}
       ${mins ? `<span class="small muted mono">${App.fmtDurShort(mins)}</span>` : ""}
       ${v.pri(t.priority)}
     </div>`;
@@ -321,21 +321,21 @@ const projectsView = {
     const projects = S.projects.filter((p) => p.status !== "archived");
     const archived = S.projects.filter((p) => p.status === "archived");
     const cards = (list) => list.map((p) => {
-      const canDel = S.isAdmin || !!(S.user && S.members && S.members.some((m) => m.projectId === p.id && m.userId === S.user.id && m.role === "owner"));
+      const canDel = p.myRole === "owner";
       const tasks = S.tasks.filter((t) => t.projectId === p.id);
       const done = tasks.filter((t) => t.colId === "col_done").length;
       const prog = App.Stats.projectProgress(p.id);
       const mins = tasks.reduce((s, t) => s + App.Stats.taskTime(t), 0);
       return `
-      <div class="card card-hover" data-proj="${p.id}" style="cursor:pointer;padding:20px;display:flex;flex-direction:column;gap:12px">
+      <div class="card card-hover" tabindex="0" data-proj="${p.id}" style="cursor:pointer;padding:20px;display:flex;flex-direction:column;gap:12px">
         <div class="flex">
           <span class="proj-dot" style="width:14px;height:14px;border-radius:5px;background:${p.color}"></span>
           <div class="flex-1" style="min-width:0">
             <div class="li-title ellipsis" style="font-size:14.5px">${App.escapeHtml(p.name)}</div>
           </div>
           <div class="row-actions">
-            <button class="row-btn" data-edit>${App.ICONS.edit}</button>
-            ${canDel ? `<button class="row-btn danger" data-del>${App.ICONS.trash}</button>` : ""}
+            ${canDel ? `<button class="row-btn" data-edit aria-label="编辑项目">${App.ICONS.edit}</button>` : ""}
+            ${canDel ? `<button class="row-btn danger" aria-label="删除项目" data-del>${App.ICONS.trash}</button>` : ""}
           </div>
         </div>
         <div class="small muted" style="min-height:38px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${App.escapeHtml(p.desc || "暂无描述")}</div>
@@ -364,7 +364,7 @@ const projectsView = {
           <button class="btn btn-primary" data-act="new">${App.ICONS.plus}新建项目</button>
         </div>
       </div>
-      ${S.projects.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px">${cards(projects)}${archived.length ? cards(archived) : ""}</div>` : v.empty("project", "还没有项目", "创建一个项目，把所有任务装进一个清晰的空间。", `<button class="btn btn-primary" data-act="new">${App.ICONS.plus}新建项目</button>`)}
+      ${S.projects.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px">${cards(projects)}${archived.length ? cards(archived) : ""}</div>` : v.empty("project", "还没有项目", "创建一个项目，把所有任务装进一个清晰的空间。", `<button class="btn btn-primary" data-act="new">${App.ICONS.plus}新建项目</button>`)}
       ${archived.length ? `<div class="section-head mt-24"><span class="section-sub">已归档项目在列表底部以原样式展示</span></div>` : ""}
     </div>`;
   },
@@ -373,7 +373,7 @@ const projectsView = {
     el.querySelectorAll("[data-act=new]").forEach((b) => b.addEventListener("click", () => openProjectModal(null)));
     el.querySelectorAll("[data-proj]").forEach((card) => {
       const p = App.DB.state.projects.find((x) => x.id === card.dataset.proj);
-      card.querySelector("[data-edit]").addEventListener("click", (e) => { e.stopPropagation(); openProjectModal(p); });
+      card.querySelector("[data-edit]")?.addEventListener("click", (e) => { e.stopPropagation(); openProjectModal(p); });
       const delBtn = card.querySelector("[data-del]");
       if (delBtn) delBtn.addEventListener("click", async (e) => {
         e.stopPropagation();
@@ -404,21 +404,26 @@ const tasksView = {
 
   render(param) {
     const S = App.DB.state;
-    if (param && param.startsWith("proj:")) {
+    if (param && param.startsWith("proj:") && this.projectRoute !== param) {
       this.filter.proj = param.slice(5);
       this.filter.col = "all";
       this.filter.pri = "all";
     }
+    if (!param && this.projectRoute) this.filter.proj = "all";
+    this.projectRoute = param;
     const f = this.filter;
-    let tasks = S.tasks.slice().sort((a, b) => (a.order || 0) - (b.order || 0));
-    if (f.col !== "all") tasks = tasks.filter((t) => t.colId === f.col);
+    const project = S.projects.find(p => p.id === f.proj);
+    let tasks = S.tasks.slice().sort(WorkflowUI.byDeadline);
+    if (f.col === "mine") tasks = tasks.filter(t => t.permissions.review);
+    else if (f.col !== "all") tasks = tasks.filter(t => t.colId === f.col);
     if (f.proj !== "all") tasks = tasks.filter((t) => (t.projectId || "none") === f.proj);
     if (f.pri !== "all") tasks = tasks.filter((t) => t.priority === f.pri);
 
-    const projChips = `<option value="all">全部项目</option><option value="none">无项目</option>` +
+    const visible = new Set(tasks.filter(t => t.permissions.edit).map(t => t.id));
+    for (const id of this.selected) if (!visible.has(id)) this.selected.delete(id);
+    const projChips = `<option value="all">全部项目</option><option value="none" ${f.proj === "none" ? "selected" : ""}>无项目</option>` +
       S.projects.map((p) => `<option value="${p.id}" ${f.proj === p.id ? "selected" : ""}>${App.escapeHtml(p.name)}</option>`).join("");
 
-    const colName = (id) => { const c = S.columns.find((x) => x.id === id); return c ? c.name : id; };
     const priName = { high: "高", mid: "中", low: "低" };
     const userOpts = (() => {
       const map = new Map();
@@ -426,20 +431,22 @@ const tasksView = {
       S.members.forEach((mm) => { if (mm.user && !map.has(mm.userId)) map.set(mm.userId, mm.user.displayName); });
       return [{ value: "", label: "未分配" }].concat([...map.entries()].map(([v, l]) => ({ value: v, label: l })));
     })();
-    const userSel = (sel, tid) => userOpts.map((o) => `<option value="${o.value}" ${o.value === sel ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
+    const userSel = task => !task.permissions.edit ? `<option>${WorkflowUI.names([task.assigneeId])}</option>` : userOpts.filter(o => task.projectId
+      ? S.members.some(m => m.projectId === task.projectId && m.userId === o.value && m.role !== "viewer")
+      : o.value === S.user.id).map((o) => `<option value="${o.value}" ${o.value === task.assigneeId ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
     const msName = (id) => { const ms = S.milestones.find((x) => x.id === id); return ms ? ms.title : ""; };
 
-    const tableRows = tasks.map((t) => `
+    const tableRows = this.mode !== "table" ? "" : tasks.map((t) => `
       <tr data-task="${t.id}">
-        <td style="width:34px"><input type="checkbox" data-batch="${t.id}" ${this.selected.has(t.id) ? "checked" : ""} style="width:16px;height:16px;accent-color:var(--primary)"></td>
+        <td style="width:34px"><input type="checkbox" data-batch="${t.id}" ${t.permissions.edit ? "" : "disabled"} ${this.selected.has(t.id) ? "checked" : ""} style="width:16px;height:16px;accent-color:var(--primary)"></td>
         <td class="ellipsis" style="max-width:230px;cursor:pointer;font-weight:500" data-open>
           ${escapeHtml(t.title)}
           ${(t.dependencies || []).length ? `<span class="tag tag-accent" title="有 ${t.dependencies.length} 个前置任务">${App.ICONS.link}${t.dependencies.length}</span>` : ""}
         </td>
-        <td><select data-f="priority" data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px">${["high", "mid", "low"].map((p) => `<option value="${p}" ${t.priority === p ? "selected" : ""}>${priName[p]}</option>`).join("")}</select></td>
-        <td><select data-f="colId" data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px">${S.columns.map((c) => `<option value="${c.id}" ${t.colId === c.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}</select></td>
-        <td><select data-f="assigneeId" data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px;max-width:110px">${userSel(t.assigneeId || "", t.id)}</select></td>
-        <td><input type="date" data-f="dueDate" data-id="${t.id}" value="${escapeHtml(t.dueDate || "")}" style="border:none;background:transparent;font-size:12px;color:var(--text);width:110px"></td>
+        <td><select data-f="priority" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px">${["high", "mid", "low"].map((p) => `<option value="${p}" ${t.priority === p ? "selected" : ""}>${priName[p]}</option>`).join("")}</select></td>
+        <td>${t.projectId ? WorkflowUI.status(t) : App.UI.selectHtml("status", S.columns.map(c => ({ value: c.id, label: c.name })), t.colId).replace("<select", `<select data-f="colId" data-id="${t.id}"`)}</td>
+        <td><select data-f="assigneeId" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px;max-width:110px">${userSel(t)}</select></td>
+        <td><input type="date" data-f="dueDate" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" value="${escapeHtml(t.dueDate || "")}" style="border:none;background:transparent;font-size:12px;color:var(--text);width:110px"></td>
         <td>${t.milestoneId ? `<span class="tag tag-teal">${escapeHtml(msName(t.milestoneId))}</span>` : `<span class="muted small">—</span>`}</td>
       </tr>`).join("");
 
@@ -447,35 +454,35 @@ const tasksView = {
     <div class="batch-bar" data-batchbar ${this.selected.size ? "" : "hidden"}>
       <b style="color:var(--primary)">已选 <span data-batchcount>${this.selected.size}</span> 项</b>
       <span class="small muted">批量：</span>
-      <select class="select" data-batchact="colId" style="padding:5px 24px 5px 9px;font-size:12px"><option value="">状态…</option>${S.columns.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("")}</select>
+      <select class="select" ${tasks.some(t => t.projectId) ? "hidden" : ""} data-batchact="colId" style="padding:5px 24px 5px 9px;font-size:12px"><option value="">状态…</option>${S.columns.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("")}</select>
       <select class="select" data-batchact="priority" style="padding:5px 24px 5px 9px;font-size:12px"><option value="">优先级…</option><option value="high">高</option><option value="mid">中</option><option value="low">低</option></select>
       <select class="select" data-batchact="assigneeId" style="padding:5px 24px 5px 9px;font-size:12px"><option value="">负责人…</option>${userOpts.slice(1).map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join("")}</select>
       <button class="btn btn-sm btn-danger" data-batchdel>${App.ICONS.trash}删除</button>
       <button class="btn btn-sm" data-batchclear>取消选择</button>
     </div>`;
 
-    const rows = tasks.map((t) => taskRowHtml(t, true)).join("");
+    const rows = this.mode === "table" ? "" : tasks.map((t) => taskRowHtml(t, true)).join("");
 
     return `
     <div class="view">
       <div class="page-head">
         <div>
-          <div class="page-title">任务</div>
-          <div class="page-desc">共 ${tasks.length} 项 · 点击任意任务即可编辑</div>
+          ${project ? WorkflowUI.projectHeader(project) : '<div class="page-title">任务</div>'}
+          <div class="page-desc">共 ${tasks.length} 项 · 按截止日期排序</div>
         </div>
         <div class="page-actions">
           <button class="btn" data-act="board">${App.ICONS.kanban}看板视图</button>
-          <button class="btn btn-primary" data-act="new">${App.ICONS.plus}新建任务</button>
+          <button class="btn btn-primary" ${project?.myRole === "viewer" ? "hidden" : ""} data-act="new">${App.ICONS.plus}新建任务</button>
         </div>
       </div>
 
       <div class="filter-bar">
-        <span class="filter-chip ${this.mode === "list" ? "active" : ""}" data-mode="list">${App.ICONS.listIcon}列表</span>
-        <span class="filter-chip ${this.mode === "table" ? "active" : ""}" data-mode="table">${App.ICONS.grid}表格（批量）</span>
-        <span class="filter-chip ${f.col === "all" ? "active" : ""}" data-col="all">全部</span>
-        <span class="filter-chip ${f.col === "col_todo" ? "active" : ""}" data-col="col_todo">待办</span>
-        <span class="filter-chip ${f.col === "col_doing" ? "active" : ""}" data-col="col_doing">进行中</span>
-        <span class="filter-chip ${f.col === "col_done" ? "active" : ""}" data-col="col_done">已完成</span>
+        <button class="filter-chip ${this.mode === "list" ? "active" : ""}" data-mode="list">${App.ICONS.listIcon}列表</button>
+        <button class="filter-chip ${this.mode === "table" ? "active" : ""}" data-mode="table">${App.ICONS.grid}表格（批量）</button>
+        <button class="filter-chip ${f.col === "all" ? "active" : ""}" data-col="all">全部</button>
+        <button class="filter-chip ${f.col === "col_review" ? "active" : ""}" data-col="col_review">待验收</button>
+        <button class="filter-chip ${f.col === "mine" ? "active" : ""}" data-col="mine">待我验收</button>
+        <button class="filter-chip ${f.col === "col_done" ? "active" : ""}" data-col="col_done">已完成</button>
         <select class="select" data-proj>${projChips}</select>
         <select class="select" data-pri>
           <option value="all" ${f.pri === "all" ? "selected" : ""}>全部优先级</option>
@@ -496,6 +503,10 @@ const tasksView = {
 
   bind(el) {
     const S = App.DB.state;
+    el.querySelector("[data-back]")?.addEventListener("click", () => {
+      this.filter.proj = "all";
+      App.Router.go("projects");
+    });
     const updateBatchBar = () => {
       const bar = el.querySelector("[data-batchbar]");
       if (!bar) return;
@@ -505,8 +516,12 @@ const tasksView = {
     };
     el.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => {
       const a = b.dataset.act;
-      if (a === "new") openTaskModal(null, { defaults: {} });
-      else if (a === "board") App.Router.go("kanban");
+      if (a === "new") openTaskModal(null, { defaults: { projectId: this.filter.proj === "all" ? null : this.filter.proj } });
+      else if (a === "board") {
+        kanbanView.project = ["all", "none"].includes(this.filter.proj) ? "" : this.filter.proj;
+        kanbanView.role = "all";
+        App.Router.go("kanban");
+      }
     }));
     el.querySelectorAll("[data-mode]").forEach((c) => c.addEventListener("click", () => {
       this.mode = c.dataset.mode; this.selected.clear(); App.render();
@@ -515,7 +530,11 @@ const tasksView = {
       this.filter.col = c.dataset.col; App.render();
     }));
     el.querySelectorAll("[data-proj]").forEach((s) => s.addEventListener("change", () => {
-      this.filter.proj = s.value; App.render();
+      this.filter.proj = s.value;
+      this.selected.clear();
+      this.projectRoute = null;
+      App.Router.go("tasks", s.value === "all" || s.value === "none" ? null : "proj:" + s.value);
+      App.render();
     }));
     el.querySelectorAll("[data-pri]").forEach((s) => s.addEventListener("change", () => {
       this.filter.pri = s.value; App.render();
@@ -541,6 +560,7 @@ const tasksView = {
       const id = c.dataset.id, f = c.dataset.f;
       const val = (f === "assigneeId" && !c.value) ? null : c.value;
       try { await App.DB.updateTask(id, { [f]: val }); App.UI.toast("已更新"); } catch (e) { App.UI.toast(e.message, "error"); }
+      App.render();
     }));
     /* 批量选择与操作 */
     el.querySelectorAll("[data-batch]").forEach((c) => c.addEventListener("change", () => {
@@ -554,7 +574,7 @@ const tasksView = {
       for (const id of this.selected) {
         try { await App.DB.updateTask(id, { [f]: val }); n++; } catch (e) { /* 忽略单项失败 */ }
       }
-      App.UI.toast(`已批量更新 ${n} 项`);
+      App.UI.toast(`已更新 ${n} 项，失败 ${this.selected.size - n} 项`);
       this.selected.clear();
       App.render();
     }));
@@ -580,198 +600,70 @@ const tasksView = {
    视图：看板
    ============================================================ */
 const kanbanView = {
-  dragTaskId: null,
-
+  role: "all",
+  project: "",
   render() {
     const S = App.DB.state;
-    const cols = S.columns.slice().sort((a, b) => a.order - b.order);
-    const byCol = (cid) => S.tasks.filter((t) => t.colId === cid).sort((a, b) => (a.order || 0) - (b.order || 0));
-
-    const colHtml = (c) => {
-      const tasks = byCol(c.id);
-      const cards = tasks.map((t) => {
-        const p = S.projects.find((x) => x.id === t.projectId);
-        const subs = (t.subtasks || []).filter((s) => s.done).length;
-        const total = (t.subtasks || []).length;
-        const mins = App.Stats.taskTime(t);
-        // 依赖链阻塞检测：有未完成的前置任务
-        const depIds = t.dependencies || [];
-        const depBlocked = depIds.some((did) => { const dep = S.tasks.find((x) => x.id === did); return dep && dep.colId !== "col_done"; });
-        const depTitles = depIds.map((did) => S.tasks.find((x) => x.id === did)).filter(Boolean).filter((x) => x.colId !== "col_done").map((x) => x.title);
-        return `
-        <div class="k-card ${depBlocked && t.colId !== "col_done" ? "k-blocked" : ""}" draggable="true" data-task="${t.id}" data-col="${c.id}">
-          <div class="flex gap-4" style="margin-bottom:7px">
-            ${v.pri(t.priority)}
-            ${t.tags && t.tags.length ? t.tags.slice(0, 2).map((g) => `<span class="tag tag-gray">#${App.escapeHtml(g)}</span>`).join("") : ""}
-            ${depIds.length ? `<span class="tag tag-accent" title="前置任务：${App.escapeHtml(depTitles.join("、") || "已全部完成")}">${App.ICONS.link}${depIds.length}</span>` : ""}
-          </div>
-          <div class="k-title">${App.escapeHtml(t.title)}</div>
-          ${depBlocked && t.colId !== "col_done" ? `<div class="small" style="color:var(--danger);font-weight:600;margin-top:6px">⛔ 等待前置：${App.escapeHtml(depTitles.slice(0, 2).join("、"))}</div>` : ""}
-          <div class="k-meta">
-            ${p ? v.proj(p) : ""}
-            ${v.due(t.dueDate)}
-          </div>
-          <div class="k-foot">
-            ${total ? `<span class="k-sub">${App.ICONS.task}${subs}/${total}</span>` : ""}
-            ${mins ? `<span class="k-sub">${App.ICONS.timer}${App.fmtDurShort(mins)}</span>` : ""}
-            <span class="right row-actions" style="display:flex">
-              <button class="row-btn" data-edit>${App.ICONS.edit}</button>
-            </span>
-          </div>
-        </div>`;
-      }).join("");
-      return `
-      <div class="kanban-col" data-col="${c.id}">
-        <div class="kanban-col-head">
-          <span class="dot" style="background:${c.color}"></span>
-          <span class="col-name">${App.escapeHtml(c.name)}</span>
-          <span class="col-count">${tasks.length}</span>
-          <button class="row-btn" data-colmenu>${App.ICONS.more}</button>
-        </div>
-        <div class="kanban-col-body" data-dropzone>${cards}</div>
-        <button class="col-add-btn" data-coladd>${App.ICONS.plus}添加任务</button>
-      </div>`;
-    };
-
-    return `
-    <div class="view">
-      <div class="page-head">
-        <div>
-          <div class="page-title">看板</div>
-          <div class="page-desc">拖拽卡片流转状态 · 点击卡片编辑详情</div>
-        </div>
-        <div class="page-actions">
-          <button class="btn" data-act="new">${App.ICONS.plus}新建任务</button>
-        </div>
+    const id = S.user.id;
+    const roles = { all: "与我相关", assignee: "我负责的", dispatcher: "我派发的", collaborator: "我协同的", cc: "抄送我的", review: "待我验收" };
+    const projects = new Map(S.projects.map(p => [p.id, p]));
+    if (!projects.has(this.project)) this.project = "";
+    const tasks = S.tasks.filter(t => {
+      if (this.project && this.project !== t.projectId) return false;
+      const project = projects.get(t.projectId);
+      const matches = {
+        assignee: t.assigneeId === id, dispatcher: t.dispatcherId === id,
+        collaborator: t.collaboratorIds.includes(id), cc: t.ccIds.includes(id) || project?.myRole === "viewer",
+        review: t.permissions.review,
+      };
+      if (this.role === "all") return project?.ownerId === id || Object.values(matches).some(Boolean);
+      return matches[this.role];
+    }).sort(WorkflowUI.byDeadline);
+    const groups = [
+      ["0–30%", "success"], ["30–60%", "teal"], ["60–90%", "warning"], ["90–100%", "danger"],
+      ["已逾期", "danger"], ["待验收", "accent"], ["已完成", "success"], ["未排期", "text-2"],
+    ].map(([title, color]) => ({ title, color, cards: [] }));
+    for (const task of tasks) {
+      const { index, label } = WorkflowUI.schedule(task);
+      const project = projects.get(task.projectId);
+      groups[index].cards.push(`<button class="k-card schedule-card" data-task="${task.id}">
+        <span class="small">${App.escapeHtml(project?.name || (task.projectId ? "任务抄送" : "个人任务"))}</span>
+        <strong>${App.escapeHtml(task.title)}</strong>
+        <span>${WorkflowUI.names([task.assigneeId])}${task.percent != null ? " · 实际完成 " + task.percent + "%" : ""}</span>
+        ${task.progress ? `<span class="ellipsis">${App.escapeHtml(task.progress)}</span>` : ""}
+        <span class="schedule-deadline">${App.escapeHtml(task.dueDate || "未设截止日")} · ${label}</span>
+      </button>`);
+    }
+    const columns = groups.filter(group => group.cards.length).map(group => `
+      <section class="kanban-col"><div class="kanban-col-head">
+        <span class="proj-dot" style="background:var(--${group.color})"></span>
+        <span class="col-name">${group.title}</span><span class="col-count">${group.cards.length}</span>
+      </div><div class="kanban-col-body">${group.cards.join("")}</div></section>`).join("");
+    return `<div class="view">
+      <div class="page-head"><div><div class="page-title">时间进度看板</div>
+        <div class="page-desc">${tasks.length} 项任务 · 按计划用时的 30%、60%、90% 和截止日分组</div></div>
       </div>
-      <div class="kanban-wrap">
-        ${cols.map(colHtml).join("")}
-        <div class="kanban-col" style="border-style:dashed;background:transparent;justify-content:center;align-items:center;cursor:pointer" data-addcol>
-          <div class="muted flex gap-8" style="font-weight:600">${App.ICONS.plus}添加列</div>
-        </div>
-      </div>
+      <div class="filter-bar">${Object.entries(roles).map(([key, label]) => `<button class="filter-chip ${key === this.role ? "active" : ""}" data-role="${key}">${label}</button>`).join("")}
+      ${App.UI.selectHtml("project", [{ value: "", label: "全部项目" }, ...S.projects.map(p => ({ value: p.id, label: p.name }))], this.project)}</div>
+      ${columns ? `<div class="kanban-wrap">${columns}</div>` : v.empty("kanban", "没有符合条件的任务", "可切换角色或项目查看其他任务")}
     </div>`;
   },
-
   bind(el) {
-    const S = App.DB.state;
-    const wrap = el.querySelector(".kanban-wrap");
-
-    // 卡片点击 / 编辑
-    el.querySelectorAll("[data-task]").forEach((card) => {
-      card.addEventListener("click", (e) => {
-        if (e.target.closest("[data-edit]")) return;
-        const t = S.tasks.find((x) => x.id === card.dataset.task);
-        if (t) openTaskModal(t);
-      });
-      card.querySelector("[data-edit]").addEventListener("click", (e) => {
-        e.stopPropagation();
-        const t = S.tasks.find((x) => x.id === card.dataset.task);
-        if (t) openTaskModal(t);
-      });
-    });
-
-    // 拖拽
-    wrap.addEventListener("dragstart", (e) => {
-      const card = e.target.closest(".k-card");
-      if (!card) return;
-      this.dragTaskId = card.dataset.task;
-      card.classList.add("dragging");
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", card.dataset.task);
-    });
-    wrap.addEventListener("dragend", (e) => {
-      e.target.classList.remove("dragging");
-      el.querySelectorAll(".kanban-col").forEach((c) => c.classList.remove("drop-target"));
-      this.dragTaskId = null;
-    });
-    wrap.addEventListener("dragover", (e) => {
-      const col = e.target.closest(".kanban-col[data-col]");
-      if (!col) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      el.querySelectorAll(".kanban-col").forEach((c) => c.classList.remove("drop-target"));
-      col.classList.add("drop-target");
-    });
-    wrap.addEventListener("drop", async (e) => {
-      e.preventDefault();
-      const col = e.target.closest(".kanban-col[data-col]");
-      const taskId = e.dataTransfer.getData("text/plain") || this.dragTaskId;
-      if (!col || !taskId) return;
-      const t = S.tasks.find((x) => x.id === taskId);
-      if (!t) return;
-      const changed = t.colId !== col.dataset.col;
-      if (!changed) { App.render(); return; }
-      try {
-        await App.DB.updateTask(taskId, { colId: col.dataset.col });
-        App.UI.toast(col.dataset.col === "col_done" ? "任务已完成 🎉" : "已移动");
-      } catch (err) { App.UI.toast(err.message, "error"); }
+    el.querySelectorAll("[data-role]").forEach(button => button.addEventListener("click", () => {
+      this.role = button.dataset.role;
+      App.render();
+    }));
+    el.querySelector("[name=project]").addEventListener("change", event => {
+      this.project = event.target.value;
       App.render();
     });
-
-    // 列菜单（重命名 / 清空 / 删除）
-    el.querySelectorAll("[data-colmenu]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const col = btn.closest(".kanban-col");
-        const c = S.columns.find((x) => x.id === col.dataset.col);
-        if (!c) return;
-        App.UI.dropdown(btn, [
-          { label: "重命名列", icon: App.ICONS.edit, onClick: async () => {
-            const name = prompt("列名称", c.name);
-            if (name && name.trim()) {
-              try { await App.DB.updateColumn(c.id, { name: name.trim() }); App.render(); } catch (err) { App.UI.toast(err.message, "error"); }
-            }
-          }},
-          { label: "清空此列", icon: App.ICONS.trash, onClick: async () => {
-            const cnt = S.tasks.filter((t) => t.colId === c.id).length;
-            if (!cnt) { App.UI.toast("该列没有任务"); return; }
-            const ok = await App.UI.confirm({ title: "清空列", text: `将「${c.name}」中的 ${cnt} 个任务移到「待办」列，确定？`, okText: "移走" });
-            if (!ok) return;
-            const target = (S.columns.find((x) => x.id !== c.id && x.order === 0) || S.columns[0]).id;
-            try {
-              const tasks = S.tasks.filter((t) => t.colId === c.id);
-              for (const t of tasks) await App.DB.updateTask(t.id, { colId: target });
-              App.UI.toast("已清空");
-            } catch (err) { App.UI.toast(err.message, "error"); }
-            App.render();
-          }},
-          { sep: true },
-          { label: "删除列", icon: App.ICONS.close, danger: true, onClick: async () => {
-            if (S.columns.length <= 1) { App.UI.toast("至少保留一列", "error"); return; }
-            const cnt = S.tasks.filter((t) => t.colId === c.id).length;
-            const ok = await App.UI.confirm({ title: "删除列", text: `删除「${c.name}」${cnt ? `，其中 ${cnt} 个任务将移到「待办」列` : ""}，确定？`, okText: "删除", danger: true });
-            if (!ok) return;
-            try { await App.DB.deleteColumn(c.id); App.UI.toast("列已删除"); } catch (err) { App.UI.toast(err.message, "error"); }
-            App.render();
-          }},
-        ]);
-      });
-    });
-
-    // 添加列
-    el.querySelector("[data-addcol]").addEventListener("click", async () => {
-      const name = prompt("新列名称", "");
-      if (!name || !name.trim()) return;
-      try { await App.DB.createColumn({ name: name.trim() }); App.UI.toast("列已添加"); } catch (err) { App.UI.toast(err.message, "error"); }
-      App.render();
-    });
-
-    // 列内添加任务
-    el.querySelectorAll("[data-coladd]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const col = btn.closest(".kanban-col");
-        openTaskModal(null, { defaults: { colId: col.dataset.col } });
-      });
-    });
-
-    el.querySelector("[data-act=new]").addEventListener("click", () => openTaskModal(null));
+    el.querySelectorAll("[data-task]").forEach(card => card.addEventListener("click", () => {
+      openTaskModal(App.DB.state.tasks.find(t => t.id === card.dataset.task));
+    }));
   },
 };
 
-/* ============================================================
-   视图：时间追踪
-   ============================================================ */
+/* ---------- 工时 ---------- */
 const timetrackView = {
   render() {
     const S = App.DB.state;
@@ -808,7 +700,7 @@ const timetrackView = {
           <div class="timer-controls" style="flex-direction:column;gap:12px">
             <select class="select" data-timertask style="max-width:240px">
               <option value="">未关联任务</option>
-              ${S.tasks.filter((t) => t.colId !== "col_done").map((t) => `<option value="${t.id}" ${Timer.taskId === t.id ? "selected" : ""}>${App.escapeHtml(t.title.length > 20 ? t.title.slice(0, 20) + "…" : t.title)}</option>`).join("")}
+              ${S.tasks.filter((t) => App.isActiveTask(t)).map((t) => `<option value="${t.id}" ${Timer.taskId === t.id ? "selected" : ""}>${App.escapeHtml(t.title.length > 20 ? t.title.slice(0, 20) + "…" : t.title)}</option>`).join("")}
             </select>
             <div class="flex gap-12">
               ${Timer.running
@@ -912,7 +804,7 @@ const goalsView = {
           </div>
           <div class="row-actions">
             <button class="row-btn" data-edit>${App.ICONS.edit}</button>
-            <button class="row-btn danger" data-del>${App.ICONS.trash}</button>
+            <button class="row-btn danger" aria-label="删除项目" data-del>${App.ICONS.trash}</button>
           </div>
         </div>
         <div class="small muted" style="margin-bottom:14px">${App.escapeHtml(g.desc || "暂无描述")}</div>
@@ -985,7 +877,7 @@ const notesView = {
           <span class="right">${App.fmtDate(App.dateStr(new Date(n.updatedAt || n.createdAt)))}</span>
           <div class="row-actions">
             <button class="row-btn" data-edit>${App.ICONS.edit}</button>
-            <button class="row-btn danger" data-del>${App.ICONS.trash}</button>
+            <button class="row-btn danger" aria-label="删除项目" data-del>${App.ICONS.trash}</button>
           </div>
         </div>
       </div>`;
@@ -1145,16 +1037,16 @@ const settingsView = {
         <div class="card card-pad">
           ${S.isAdmin ? `
           <div class="form-grid">
-            <div class="field"><label>SMTP 服务器</label><input class="input" data-sm-h host placeholder="smtp.example.com"></div>
+            <div class="field"><label>SMTP 服务器</label><input class="input" data-sm-host placeholder="smtp.example.com"></div>
             <div class="field"><label>端口</label><input class="input" data-sm-port type="number" placeholder="25 / 465 / 587"></div>
             <div class="field"><label>用户名</label><input class="input" data-sm-user placeholder="登录账号"></div>
             <div class="field"><label>密码</label><input class="input" data-sm-pass type="password" placeholder="（留空不修改）"></div>
             <div class="field"><label>发件人地址</label><input class="input" data-sm-from placeholder="no-reply@example.com"></div>
             <div class="field"><label>加密</label>
-              <div class="flex gap-8"><span class="filter-chip" data-sm-ssl="0">明文(25/587)</span><span class="filter-chip active" data-sm-ssl="1">SSL(465)</span></div>
+              <div class="flex gap-8"><span class="filter-chip" data-sm-ssl="0">STARTTLS (25/587)</span><span class="filter-chip active" data-sm-ssl="1">SSL(465)</span></div>
             </div>
           </div>
-          <div class="flex gap-8">
+          <div class="flex flex-wrap gap-8">
             <span class="filter-chip" data-sm-enable>启用邮件通知</span>
             <button class="btn btn-primary" data-sm-save>${App.ICONS.check}保存 SMTP</button>
             <button class="btn" data-sm-test>${App.ICONS.send || App.ICONS.check}发送测试邮件</button>
@@ -1170,7 +1062,7 @@ const settingsView = {
             <span class="brand-logo" style="width:42px;height:42px">${App.ICONS.logo}</span>
             <div>
               <div class="li-title" style="font-size:15px">灵犀工作台 <span class="tag tag-primary" style="vertical-align:2px">v2.2</span></div>
-              <div class="small muted">前后端一体 · 多用户协作 · 数据自托管</div>
+              <div class="small muted">多用户协作 · 本地数据存储 · <a href="https://github.com/wrl96/lingxi-workbench" target="_blank" rel="noopener noreferrer">查看源代码</a></div>
             </div>
           </div>
         </div>
@@ -1255,7 +1147,17 @@ const settingsView = {
       }));
       const enableChip = el.querySelector("[data-sm-enable]");
       enableChip.addEventListener("click", () => { enabled = !enabled; enableChip.classList.toggle("active", enabled); });
-      el.querySelector("[data-sm-save]").addEventListener("click", async () => {
+      const saveButton = el.querySelector("[data-sm-save]");
+      saveButton.disabled = true;
+      App.DB.getMailConfig().then(cfg => {
+        if (!cfg.host) return;
+        smHost.value = cfg.host;
+        for (const key of ["port", "user", "from"]) el.querySelector(`[data-sm-${key}]`).value = cfg[key] || "";
+        enabled = !!cfg.enabled;
+        enableChip.classList.toggle("active", enabled);
+        el.querySelector(`[data-sm-ssl="${cfg.ssl ? 1 : 0}"]`).click();
+      }).catch(e => App.UI.toast(e.message, "error")).finally(() => { saveButton.disabled = false; });
+      saveButton.addEventListener("click", async () => {
         try {
           await App.DB.saveMailConfig({
             enabled, host: smHost.value.trim(), port: el.querySelector("[data-sm-port]").value || (ssl ? 465 : 25),
