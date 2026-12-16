@@ -3,6 +3,34 @@
 const WorkflowUI = (() => {
   const state = () => App.DB.state;
   const esc = App.escapeHtml;
+  // Leave the draft intact until the editor chooses to discard it.
+  function handleConflict(err, modal, reopen) {
+    if (!err.stale || !modal.el.isConnected) return App.UI.toast(err.message, "error");
+    const prompt = App.UI.modal({
+      title: "内容已更新",
+      body: "这次操作未生效。可以先返回复制你的输入，查看最新版本会放弃本次未保存的内容。",
+      footer: '<button class="btn" data-keep>保留输入</button><button class="btn btn-primary" data-latest>查看最新版本</button>',
+      width: "narrow",
+    });
+    const keep = prompt.foot.querySelector("[data-keep]");
+    keep.focus();
+    keep.addEventListener("click", () => prompt.close());
+    prompt.foot.querySelector("[data-latest]").addEventListener("click", async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await App.DB.bootstrap();
+        if (!prompt.el.isConnected) return;
+        prompt.close();
+        modal.close();
+        App.render();
+        reopen();
+      } catch (e) {
+        App.UI.toast(e.message, "error");
+        button.disabled = false;
+      }
+    });
+  }
   const names = ids => ids.map(id => state().allUsers.find(u => u.id === id)?.displayName || "未分配").map(esc).join("、");
   function returnNote(task) {
     if (task.colId !== "col_doing") return null;
@@ -17,6 +45,22 @@ const WorkflowUI = (() => {
   const byDeadline = (a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || a.createdAt - b.createdAt;
   const memberIds = (projectId, role) => state().members.filter(m => m.projectId === projectId && m.role === role).map(m => m.userId);
   const options = users => users.map(u => ({ value: u.id, label: u.displayName + (u.id === state().user.id ? "（我）" : "") }));
+
+  // Inline and batch assignment must preserve existing read-only copies.
+  function assigneeOptions(tasks) {
+    if (!tasks.length) return [];
+    const { members, user, allUsers } = state();
+    const projects = new Set(tasks.map(t => t.projectId));
+    const copies = new Set(tasks.flatMap(t => t.ccIds));
+    let people = allUsers.filter(u => !copies.has(u.id));
+    for (const projectId of projects) {
+      const allowed = projectId
+        ? members.filter(m => m.projectId === projectId && m.role !== "viewer").map(m => m.userId)
+        : [user.id];
+      people = people.filter(u => allowed.includes(u.id));
+    }
+    return options(people);
+  }
 
   function choose(name, users, selected = []) {
     return `<div class="people-list" role="group" aria-label="${groupNames[name]}">${users.map(u =>
@@ -131,13 +175,17 @@ const WorkflowUI = (() => {
       ${rights.submit ? actionButton("submit", returnNote(task) ? "重新提交验收" : "提交验收", true) : ""}
       ${!rights.submit && !rights.review ? actionButton("close", "关闭") : ""}`;
     const modal = App.UI.modal({ title: task.title, body, footer, width: "wide", focusBody: true });
+    const commentRequest = App.uid();
+    const reopen = () => {
+      const updated = state().tasks.find(t => t.id === task.id);
+      if (updated) taskDetails(updated);
+    };
     async function refreshDetails() {
       await App.DB.bootstrap();
       const stillOpen = modal.el.isConnected;
       if (stillOpen) modal.close();
       App.render();
-      const updated = state().tasks.find(t => t.id === task.id);
-      if (updated && stillOpen) taskDetails(updated);
+      if (stillOpen) reopen();
     }
     modal.el.addEventListener("click", async event => {
       const button = event.target.closest("[data-action],[data-delete-comment]");
@@ -148,7 +196,7 @@ const WorkflowUI = (() => {
       const message = modal.body.querySelector("[data-message]");
       const content = message?.value.trim();
       const percent = modal.body.querySelector("[data-percent]");
-      const payload = { action, content };
+      const payload = { action, content, expectedRevision: task.revision ?? 0 };
       if (percent && ["progress", "submit"].includes(action)) {
         if (!percent.reportValidity()) return;
         if (percent.value && percent.value !== percent.defaultValue) payload.percent = percent.valueAsNumber;
@@ -167,16 +215,23 @@ const WorkflowUI = (() => {
       controls.forEach(control => control.disabled = true);
       try {
         if (button.dataset.deleteComment) await App.DB.deleteComment(button.dataset.deleteComment);
-        else if (action === "comment") await App.DB.createComment(task.id, content);
+        else if (action === "comment") await App.DB.createComment(task.id, content, commentRequest);
         else await App.API.post(`/api/tasks/${task.id}/transition`, payload);
-        await refreshDetails();
-      } catch (err) {
-        if ([403, 409].includes(err.status) && modal.el.isConnected) {
-          try {
-            await refreshDetails();
-          } catch { /* 保留输入以便手动重试。 */ }
+        try {
+          await refreshDetails();
+        } catch {
+          if (modal.el.isConnected) modal.close();
+          App.UI.toast("已保存，列表刷新失败，请重新加载页面", "error");
         }
-        App.UI.toast(err.message, "error");
+      } catch (err) {
+        if (err.stale) {
+          handleConflict(err, modal, reopen);
+        } else {
+          if ([403, 409].includes(err.status) && modal.el.isConnected) {
+            try { await refreshDetails(); } catch { /* 保留输入以便手动重试。 */ }
+          }
+          App.UI.toast(err.message, "error");
+        }
         controls.forEach(control => control.disabled = false);
       }
     });
@@ -197,5 +252,5 @@ const WorkflowUI = (() => {
     return { index, label: `时间已用 ${Math.floor(elapsed)}%` };
   }
 
-  return { schedule, names, status, returnNote, byDeadline, memberIds, personSelect, choose, selected, configureTask, projectHeader, taskDetails };
+  return { schedule, names, status, returnNote, byDeadline, memberIds, personSelect, choose, selected, configureTask, projectHeader, taskDetails, handleConflict, assigneeOptions };
 })();

@@ -46,7 +46,7 @@ function makeFrontCtx(token) {
       const p = String(url).startsWith("http") ? new URL(url).pathname + new URL(url).search : String(url);
       return fetch(BASE + p, opts);
     },
-    URL: globalThis.URL, Blob: globalThis.Blob,
+    URL: globalThis.URL, Blob: globalThis.Blob, AbortSignal,
   };
   ctx.window = ctx;
   ctx.window.addEventListener = () => {};
@@ -126,6 +126,51 @@ function makeFrontCtx(token) {
   await f2.ctx.App.DB.bootstrap();
   ok(f2.ctx.App.DB.state.tasks.some((x) => x.id === t.id), "协作者能看到项目任务（多用户可见）");
   ok(f2.ctx.App.DB.state.notifications.some((n) => n.title === "新项目邀请"), "协作者收到邀请通知");
+
+  console.log("== 双窗口编辑与网络异常 ==");
+  const second = makeFrontCtx(token);
+  const other = second.ctx.App;
+  const draft = { title: "网络重试", projectId: App.DB.state.projects[0].id, requestId: App.uid() };
+  const transport = f1.ctx.fetch;
+  f1.ctx.fetch = async (...args) => {
+    const response = await transport(...args);
+    await response.arrayBuffer(); // The write committed but the browser lost its response.
+    throw new TypeError("connection lost");
+  };
+  try { await App.DB.createTask(draft); ok(false, "响应丢失应提示结果待核对"); }
+  catch (err) { ok(err.message.includes("保存结果未确认"), "响应丢失时不提示成功"); }
+  f1.ctx.fetch = transport;
+  const created = await App.DB.createTask(draft);
+  await App.DB.createTask(draft);
+  await other.DB.bootstrap();
+  ok([App, other].every(client => client.DB.state.tasks.filter(x => x.title === draft.title).length === 1),
+    "原表单重试时客户端和数据库都只有一份记录");
+  await App.DB.updateTask(created.id, { title: "新版本" });
+  try { await other.DB.updateTask(created.id, { title: "旧版本" }); ok(false, "过期写入必须失败"); }
+  catch (err) { ok(err.status === 409 && err.stale, "旧窗口收到可识别的版本冲突"); }
+  await other.DB.bootstrap();
+  ok(other.DB.state.tasks.find(x => x.id === created.id).title === "新版本", "刷新后显示实际保存的版本");
+  const originalTasks = App.DB.state.tasks;
+  f1.ctx.fetch = async (_url, options) => {
+    if (options.signal) throw new DOMException("timeout", "TimeoutError");
+    throw new Error("未设置超时");
+  };
+  try { await App.DB.bootstrap(); ok(false, "读取超时应提示重试"); }
+  catch (err) { ok(err.message.includes("请求超时"), "读取超时提示刷新"); }
+  f1.ctx.fetch = async () => new Response('{"tasks":', { status: 200 });
+  try { await App.DB.bootstrap(); ok(false, "截断响应应拒绝"); }
+  catch (err) { ok(App.DB.state.tasks === originalTasks && err.message.includes("完整结果"), "截断响应保留原页面数据"); }
+  f1.ctx.fetch = transport;
+  await App.DB.bootstrap();
+  await App.DB.deleteTask(created.id);
+  const { assigneeOptions } = vm.runInContext("WorkflowUI", f1.ctx);
+  const picks = { projectId: draft.projectId, ccIds: [] };
+  ok(assigneeOptions([picks]).some(o => o.value === reg2.data.user.id), "团队成员可被选为责任人");
+  const ccTask = { ...picks, ccIds: [reg2.data.user.id] };
+  ok(!assigneeOptions([picks, ccTask]).some(o => o.value === reg2.data.user.id), "批量指派排除任一所选任务的抄送人");
+  const common = assigneeOptions([picks, { projectId: null, ccIds: [] }]);
+  ok(common.length === 1 && common[0].value === App.DB.state.user.id,
+    "跨项目批量指派仅允许共同可选的成员");
 
   console.log("== 全视图渲染 ==");
   const viewNames = ["dashboard", "projects", "tasks", "kanban", "timetrack", "goals", "notes", "settings",

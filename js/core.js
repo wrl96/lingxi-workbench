@@ -101,15 +101,26 @@ const API = (() => {
   let token = localStorage.getItem(TOKEN_KEY) || null;
 
   async function request(method, path, body, format) {
-    const res = await fetch(path, {
-      method,
-      headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    const collaborative = /^\/api\/(bootstrap|tasks|projects|comments)(\/|$|\?)/.test(path);
+    let res;
+    try {
+      res = await fetch(path, {
+        method,
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: collaborative ? globalThis.AbortSignal?.timeout?.(30000) : undefined,
+      });
+    } catch (error) {
+      if (!collaborative) throw error;
+      const reason = error.name === "TimeoutError" ? "请求超时" : "网络连接中断";
+      throw new Error(reason + (method === "GET" ? "，请稍后刷新" : "，保存结果未确认，请先核对记录"));
+    }
     if (res.ok && format === "blob") return res.blob();
     if (res.ok && format === "text") return res.text();
     let data = null;
-    try { data = await res.json(); } catch (e) { data = null; }
+    try { data = await res.json(); } catch {
+      if (res.ok) throw new Error("未收到完整结果，请刷新核对记录");
+    }
     if (!res.ok) {
       if (res.status === 401 && token && !path.startsWith("/api/auth/")) {
         localStorage.removeItem(TOKEN_KEY);
@@ -118,6 +129,7 @@ const API = (() => {
       }
       const err = new Error((data && data.error) || `请求失败(${res.status})`);
       err.status = res.status;
+      err.stale = data?.stale === true;
       throw err;
     }
     return data;
@@ -125,7 +137,7 @@ const API = (() => {
   const get = (p, format) => request("GET", p, undefined, format);
   const post = (p, b) => request("POST", p, b || {});
   const put = (p, b) => request("PUT", p, b || {});
-  const del = (p) => request("DELETE", p);
+  const del = (p, body) => request("DELETE", p, body);
 
   return {
     get token() { return token; },
@@ -149,6 +161,9 @@ const DB = (() => {
 
   async function bootstrap() {
     const data = await API.get("/api/bootstrap");
+    if (!data?.user || !Array.isArray(data.projects) || !Array.isArray(data.tasks)) {
+      throw new Error("工作台数据不完整，请稍后刷新");
+    }
     Object.assign(state, emptyState());
     Object.keys(data).forEach((k) => { if (k in state) state[k] = data[k]; });
     return state;
@@ -161,16 +176,31 @@ const DB = (() => {
     if (i >= 0) arr[i] = item; else arr.push(item);
   };
   const remove = (col, id) => { state[col] = state[col].filter((x) => x.id !== id); };
+  const revision = (col, id) => state[col].find(item => item.id === id)?.revision ?? 0;
 
   /* ---- 项目 ---- */
-  const createProject = async (body) => { const d = await API.post("/api/projects", body); state.projects.push(d); return d; };
-  const updateProject = async (id, body) => { const d = await API.put(`/api/projects/${id}`, body); upsert("projects", d); return d; };
-  const deleteProject = async (id) => {
-    await API.del(`/api/projects/${id}`);
+  const createProject = async body => {
+    const d = await API.post("/api/projects", body);
+    upsert("projects", d);
+    return d;
+  };
+  const updateProject = async (id, body, expectedRevision = revision("projects", id)) => {
+    const d = await API.put(`/api/projects/${id}`, { ...body, expectedRevision });
+    upsert("projects", d);
+    return d;
+  };
+  const deleteProject = async (id, expectedRevision = revision("projects", id)) => {
+    await API.del(`/api/projects/${id}`, { expectedRevision });
     await bootstrap();
   };
-  const addMember = async (projectId, userId, role) => { await API.post(`/api/projects/${projectId}/members`, { userId, role }); };
-  const removeMember = async (projectId, userId) => { await API.del(`/api/projects/${projectId}/members/${userId}`); };
+  const addMember = async (projectId, userId, role) => {
+    await API.post(`/api/projects/${projectId}/members`, { userId, role, expectedRevision: revision("projects", projectId) });
+    await bootstrap();
+  };
+  const removeMember = async (projectId, userId) => {
+    await API.del(`/api/projects/${projectId}/members/${userId}`, { expectedRevision: revision("projects", projectId) });
+    await bootstrap();
+  };
 
   /* ---- 看板列 ---- */
   const createColumn = async (body) => { const d = await API.post("/api/columns", body); state.columns = d; return d; };
@@ -178,11 +208,20 @@ const DB = (() => {
   const deleteColumn = async (id) => { const d = await API.del(`/api/columns/${id}`); state.columns = d; return d; };
 
   /* ---- 任务 ---- */
-  const createTask = async (body) => { const d = await API.post("/api/tasks", body); state.tasks.push(d); return d; };
-  const updateTask = async (id, body) => { const d = await API.put(`/api/tasks/${id}`, body); upsert("tasks", d); return d; };
-  const deleteTask = async (id) => {
-    await API.del(`/api/tasks/${id}`);
+  const createTask = async body => {
+    const d = await API.post("/api/tasks", body);
+    upsert("tasks", d);
+    return d;
+  };
+  const updateTask = async (id, body, expectedRevision = revision("tasks", id)) => {
+    const d = await API.put(`/api/tasks/${id}`, { ...body, expectedRevision });
+    upsert("tasks", d);
+    return d;
+  };
+  const deleteTask = async (id, expectedRevision = revision("tasks", id)) => {
+    await API.del(`/api/tasks/${id}`, { expectedRevision });
     remove("tasks", id);
+    if (state.tasks.some(task => task.dependencies?.includes(id))) await bootstrap();
     state.timeLogs = state.timeLogs.filter((l) => l.taskId !== id);
     state.comments = state.comments.filter((c) => c.taskId !== id);
   };
@@ -206,7 +245,7 @@ const DB = (() => {
     remove: async (id) => {
       await API.del(`/api/${col}/${id}`);
       remove(col, id);
-      if (col === "milestones") state.tasks.forEach((t) => { if (t.milestoneId === id) t.milestoneId = null; });
+      if (col === "milestones") await bootstrap();
     },
   });
   const clients = makeProjectResource("clients");
@@ -222,9 +261,9 @@ const DB = (() => {
   };
 
   /* ---- 评论 ---- */
-  const createComment = async (taskId, content) => {
-    const d = await API.post(`/api/tasks/${taskId}/comments`, { content });
-    state.comments.push(d);
+  const createComment = async (taskId, content, requestId) => {
+    const d = await API.post(`/api/tasks/${taskId}/comments`, { content, requestId });
+    upsert("comments", d);
     return d;
   };
   const deleteComment = async (id) => { await API.del(`/api/comments/${id}`); remove("comments", id); };
