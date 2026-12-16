@@ -1,22 +1,10 @@
 /* LLM function-calling 路径验证（stub fetch，无需真实网络） */
 "use strict";
-const fs = require("fs");
-const path = require("path");
-
 const DB = require("./server/db");
 const Agent = require("./server/agent");
-const db = DB.load();
-
-// 备份 db.json，测试后还原（本测试不应改业务数据）
-const DBPATH = path.join(__dirname, "server", "data", "db.json");
-const bak = DBPATH + ".bak_" + Date.now();
-fs.copyFileSync(DBPATH, bak);
-
-// 启用 LLM 配置（mock）
-db.agentConfig = db.agentConfig || {};
-db.agentConfig.llm = { enabled: true, apiKey: "test-key", provider: "deepseek", baseUrl: "http://mock.local/v1", model: "mock" };
-
-const user = { id: (db.users && db.users[0] && db.users[0].id) || "u_test", role: "owner" };
+const { db } = DB;
+if (!process.env.PGDATABASE?.startsWith("lingxi_test_")) throw new Error("请通过 npm test 运行隔离测试");
+const user = { id: "u_test", role: "owner", displayName: "测试用户" };
 const noop = () => {};
 
 // ---- fetch 桩 ----
@@ -47,7 +35,9 @@ global.fetch = async (url, opts) => {
 
 function assert(cond, msg) { if (!cond) { console.error("❌ FAIL:", msg); process.exitCode = 1; } else { console.log("✅", msg); } }
 
-(async () => {
+async function test() {
+  db.users.push(user);
+  db.agentConfig = { llm: { enabled: true, apiKey: "test-key", provider: "deepseek", baseUrl: "https://mock.local/v1", model: "mock" } };
   // 场景1：写操作 → 生成确认动作，且未真正写入
   const before = db.tasks.length;
   const r1 = await Agent.llmChat(user, "s1", "帮我创建一个任务叫 LLM测试任务，2099年1月1日截止，高优先级", "req1", noop);
@@ -69,9 +59,10 @@ function assert(cond, msg) { if (!cond) { console.error("❌ FAIL:", msg); proce
   const r4 = Agent.intentChat(user, "s4", "创建任务叫 确定性回归测试 明天截止", "req4");
   assert(r4 && r4.actions && r4.actions.length === 1 && r4.actions[0].tool === "create_task", "场景4：确定性 create_task 仍生效");
 
-  // 还原 db.json
-  fs.copyFileSync(bak, DBPATH);
-  fs.unlinkSync(bak);
-  console.log(callN >= 4 ? "✅ fetch 被调用多次（含二次总结）" : "ℹ️ fetch 调用次数: " + callN);
-  console.log(process.exitCode ? "\n存在失败项" : "\n全部通过");
-})();
+  assert(callN >= 4, "fetch 被调用多次（含二次总结）");
+}
+
+DB.initialize().then(() => DB.write(test)).catch(err => {
+  console.error(err);
+  process.exitCode = 1;
+}).finally(DB.close);

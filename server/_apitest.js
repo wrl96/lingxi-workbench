@@ -3,8 +3,9 @@
 const { spawn } = require("child_process");
 const path = require("path");
 
-const PORT = 3999;
-const BASE = `http://localhost:${PORT}`;
+if (!process.env.TEST_PORT || !process.env.PGDATABASE?.startsWith("lingxi_test_")) throw new Error("请使用 npm test 运行隔离测试");
+const PORT = Number(process.env.TEST_PORT);
+const BASE = `http://127.0.0.1:${PORT}`;
 const node = process.execPath;
 
 let pass = 0, fail = 0;
@@ -47,7 +48,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const bad = await api("POST", "/api/auth/login", { username: "alice", password: "wrong" });
   ok(bad.status === 401, "错误密码被拒绝");
 
-  const dup = await api("POST", "/api/auth/register", { username: "alice", password: "x12345" });
+  const dup = await api("POST", "/api/auth/register", { username: "alice", password: "different123" });
   ok(dup.status === 409, "重复用户名被拒绝");
 
   console.log("== 项目与成员 ==");

@@ -34,12 +34,12 @@
         </div>
         <div data-form>
           <div class="field"><label>用户名</label><input class="input" data-un placeholder="你的用户名" autocomplete="username"></div>
-          <div class="field"><label>密码</label><input class="input" data-pw type="password" placeholder="至少 4 位" autocomplete="current-password"></div>
+          <div class="field"><label>密码</label><input class="input" data-pw type="password" placeholder="请输入密码" autocomplete="current-password"></div>
           <div class="field" data-namefield style="display:none"><label>昵称</label><input class="input" data-name placeholder="伙伴们看到的名字（可选）"></div>
         </div>
         <button class="btn btn-primary btn-lg" style="width:100%;justify-content:center" data-submit>登录</button>
         <div class="hint mt-12" style="text-align:center">首次使用请先注册，第一个注册的账号将成为管理员</div>
-        <div class="muted small mt-8" style="text-align:center">提示：请先启动服务端（node server/server.js），再打开本页</div>
+        <div class="muted small mt-8" style="text-align:center">提示：请先启动服务端（npm start），再打开本页</div>
       </div>
     </div>`;
 
@@ -52,12 +52,13 @@
       mode = m;
       content.querySelectorAll("[data-mode]").forEach((c) => c.classList.toggle("active", c.dataset.mode === m));
       content.querySelector("[data-namefield]").style.display = m === "register" ? "" : "none";
+      pw.placeholder = m === "register" ? "至少 8 位" : "请输入密码";
       submit.textContent = m === "register" ? "注册并登录" : "登录";
     };
     content.querySelectorAll("[data-mode]").forEach((c) => c.addEventListener("click", () => switchMode(c.dataset.mode)));
     const go = async () => {
       if (!un.value.trim()) { App.UI.toast("请输入用户名", "error"); return; }
-      if (pw.value.length < 4) { App.UI.toast("密码至少 4 位", "error"); return; }
+      if (mode === "register" && pw.value.length < 8) { App.UI.toast("密码至少 8 位", "error"); return; }
       submit.disabled = true;
       try {
         const d = mode === "register"
@@ -85,7 +86,11 @@
       setupSearch();
       setupGlobal();
       setupAgentFloating();
+      watchNotifications();
       window.addEventListener("hashchange", render);
+      window.addEventListener("storage", e => {
+        if (e.key === "lingxi-token" && e.newValue !== App.API.token) location.reload();
+      });
       render();
       // 本地调试辅助：?fab=1 自动展开悬浮窗（验证用）
       if (new URLSearchParams(location.search).get("fab") === "1") toggleFloating(true);
@@ -96,7 +101,7 @@
         App.UI.toast("登录已过期，请重新登录", "error");
       } else {
         renderLogin();
-        App.UI.toast("无法连接服务器：" + e.message + "，请确认已启动 node server/server.js", "error");
+        App.UI.toast("无法连接服务器：" + e.message + "，请确认已执行 npm start", "error");
       }
     }
   }
@@ -161,8 +166,22 @@
           <div class="u-name ellipsis" data-username></div>
           <div class="u-sub">${S().isAdmin ? "管理员" : "成员"}</div>
         </div>
+        <button class="btn btn-sm" data-logout>退出登录</button>
       </div>`;
 
+    sidebar.querySelector("[data-logout]").addEventListener("click", async e => {
+      e.currentTarget.disabled = true;
+      try {
+        await App.API.post("/api/auth/logout");
+      } catch (err) {
+        if (err.status !== 401) App.UI.toast("已退出本机，其他设备请分别退出", "error");
+      } finally {
+        App.API.clearToken();
+        localStorage.removeItem("lingxi-chat-session");
+        localStorage.removeItem("lingxi-timer");
+        location.replace(location.pathname);
+      }
+    });
     sidebar.querySelectorAll(".nav-item").forEach((item) => {
       item.addEventListener("click", () => App.Router.go(item.dataset.view));
     });
@@ -179,6 +198,48 @@
       <button class="icon-btn" data-notify title="通知">${App.ICONS.alert}<span class="notify-badge" data-notify-badge hidden></span></button>
       <button class="icon-btn" data-theme-toggle title="切换主题">${App.ICONS.sun}</button>
       <button class="btn btn-primary" data-quick-task>${App.ICONS.plus}<span>新建任务</span></button>`;
+  }
+
+  // Refresh collaborative views on new messages, avoiding form and selection loss.
+  function watchNotifications() {
+    let busy = false;
+    let lastDay = App.todayStr();
+    const editing = () => document.querySelector(".modal-mask") || tasksView.selected.size ||
+      document.activeElement?.matches("input, textarea, select, [contenteditable=true]");
+    async function sync() {
+      if (document.hidden || busy || editing() || !App.API.token) return;
+      busy = true;
+      try {
+        const [latest] = await App.API.get("/api/notifications?latest=1");
+        if (editing()) return;
+        const changed = latest?.id !== S().notifications[0]?.id;
+        if (!changed && lastDay === App.todayStr()) return;
+        if (changed) await App.DB.bootstrap();
+        if (editing()) return;
+        lastDay = App.todayStr();
+        if (["dashboard", "tasks", "kanban", "projects", "notifications"].includes(App.Router.current?.view)) {
+          const content = document.getElementById("content");
+          const top = content.scrollTop;
+          const left = content.querySelector(".kanban-wrap")?.scrollLeft;
+          render();
+          content.scrollTop = top;
+          const board = content.querySelector(".kanban-wrap");
+          if (board && left) board.scrollLeft = left;
+        } else {
+          updateUnread();
+        }
+      } catch { /* Retry on the next foreground check. */ }
+      finally { busy = false; }
+    }
+    document.addEventListener("visibilitychange", sync);
+    setInterval(sync, 30000);
+  }
+
+  function updateUnread() {
+    const unread = S().notifications.filter(n => !n.read).length;
+    const nb = document.querySelector("[data-notify-badge]");
+    if (nb) { nb.hidden = unread === 0; nb.textContent = unread > 99 ? "99+" : unread; }
+    updateFabBadge();
   }
 
   /* ---------- 渲染 ---------- */
@@ -219,16 +280,17 @@
     document.querySelector("[data-username]").textContent = un;
     document.querySelector("[data-avatar]").textContent = un.slice(0, 1);
 
-    // 通知铃铛未读数
-    const unread = S().notifications.filter((n) => !n.read).length;
-    const nb = document.querySelector("[data-notify-badge]");
-    if (nb) { nb.hidden = unread === 0; nb.textContent = unread > 99 ? "99+" : unread; }
-    // 悬浮球未读角标（同源）
-    updateFabBadge();
+    updateUnread();
 
     const content = document.getElementById("content");
     content.innerHTML = reg.view.render(route.param);
     reg.view.bind(content, route.param);
+    document.querySelector("[data-quick-task]").hidden = route.view === "tasks";
+    if (route.view === "tasks" && route.param?.startsWith("t_")) {
+      const task = S().tasks.find(t => t.id === route.param);
+      history.replaceState(null, "", "#/tasks");
+      if (task) openTaskModal(task);
+    }
     content.scrollTop = 0;
   }
 
@@ -252,9 +314,9 @@
       const S = App.DB.state;
       const items = [];
       S.tasks.filter((t) => t.title.toLowerCase().includes(q)).slice(0, 5).forEach((t) =>
-        items.push({ icon: "task", title: t.title, sub: "任务", go: () => App.Router.go("tasks") }));
+        items.push({ icon: "task", title: t.title, sub: "任务", go: () => App.Router.go("tasks", t.id) }));
       S.projects.filter((p) => p.name.toLowerCase().includes(q)).slice(0, 4).forEach((p) =>
-        items.push({ icon: "project", title: p.name, sub: "项目", go: () => App.Router.go("projects") }));
+        items.push({ icon: "project", title: p.name, sub: "项目", go: () => App.Router.go("tasks", "proj:" + p.id) }));
       S.notes.filter((n) => n.title.toLowerCase().includes(q) || (n.content || "").toLowerCase().includes(q)).slice(0, 4).forEach((n) =>
         items.push({ icon: "note", title: n.title, sub: "笔记", go: () => App.Router.go("note", n.id) }));
       S.goals.filter((g) => g.title.toLowerCase().includes(q)).slice(0, 3).forEach((g) =>
@@ -296,12 +358,26 @@
       applyTheme();
       document.querySelector("[data-theme-toggle]").innerHTML = cur === "dark" ? App.ICONS.moon : App.ICONS.sun;
     });
-    document.querySelector("[data-quick-task]").addEventListener("click", () => openTaskModal(null));
+    document.querySelector("[data-quick-task]").addEventListener("click", () => {
+      const { view } = App.Router.current;
+      const selected = view === "kanban" ? kanbanView.project : view === "tasks" ? tasksView.filter.proj : null;
+      const projectId = S().projects.find(p => p.id === selected && p.myRole !== "viewer")?.id;
+      openTaskModal(null, { defaults: { projectId } });
+    });
     document.querySelector("[data-notify]").addEventListener("click", () => App.Router.go("notifications"));
     document.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && e.target.matches(".list-item[data-task], .card[data-proj]")) {
+        e.preventDefault();
+        e.target.click();
+        return;
+      }
       const tag = document.activeElement.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "n" || e.key === "N") openTaskModal(null);
+      if ((e.key === "n" || e.key === "N") && !document.querySelector(".modal-mask")) {
+        const button = App.Router.current.view === "tasks"
+          ? document.querySelector("#content [data-act=new]") : document.querySelector("[data-quick-task]");
+        if (button && !button.hidden) button.click();
+      }
       // Esc 关闭悬浮窗
       if (e.key === "Escape") { const fp = document.querySelector("[data-agent-floating]"); if (fp && !fp.hidden) toggleFloating(false); }
     });
@@ -386,9 +462,6 @@
   window.addEventListener("DOMContentLoaded", () => {
     applyTheme();
     const params = new URLSearchParams(location.search);
-    // 本地调试辅助：?token=xxx 可直接以指定身份进入（token 为短期 JWT）
-    const tk = params.get("token");
-    if (tk && !App.API.token) App.API.setToken(tk);
     const v = params.get("v");
     if (v && v !== "dashboard") location.hash = `#/${v}`;
     if (App.API.token) {

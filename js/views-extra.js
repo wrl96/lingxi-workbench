@@ -300,7 +300,7 @@ const calendarView = {
     const eventsByDay = {};
     S.events.forEach((e) => { if (e.date) (eventsByDay[e.date] = eventsByDay[e.date] || []).push(e); });
     const tasksByDay = {};
-    S.tasks.forEach((t) => { if (t.dueDate && t.colId !== "col_done") (tasksByDay[t.dueDate] = tasksByDay[t.dueDate] || []).push(t); });
+    S.tasks.forEach((t) => { if (t.dueDate && App.isActiveTask(t)) (tasksByDay[t.dueDate] = tasksByDay[t.dueDate] || []).push(t); });
 
     let cells = "";
     for (let i = 0; i < startDow; i++) cells += `<div class="cal-cell muted" style="background:transparent;border:none"></div>`;
@@ -624,13 +624,17 @@ const filesView = {
         App.render();
       } catch (e) { App.UI.toast("上传失败：" + e.message, "error"); }
     });
-    el.querySelectorAll("[data-dl]").forEach((b) => b.addEventListener("click", () => {
-      const f = App.DB.state.files.find((x) => x.id === b.dataset.dl);
-      if (!f) return;
-      const a = document.createElement("a");
-      a.href = `/api/files/${f.id}/download?t=${Date.now()}`;
-      a.download = f.name;
-      a.click();
+    el.querySelectorAll("[data-dl]").forEach(b => b.addEventListener("click", async () => {
+      const file = App.DB.state.files.find(x => x.id === b.dataset.dl);
+      if (!file) return;
+      try {
+        const data = await App.API.get(`/api/files/${file.id}/download`, "blob");
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(data);
+        a.download = file.name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      } catch (err) { App.UI.toast(err.message, "error"); }
     }));
     el.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
       const f = App.DB.state.files.find((x) => x.id === b.dataset.del);

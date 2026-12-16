@@ -8,38 +8,31 @@ function openTaskModal(task, opts = {}) {
   const S = App.DB.state;
   const isNew = !task;
   const d = opts.defaults || {};
+  if (task?.projectId && !opts.edit) return WorkflowUI.taskDetails(task);
 
   const colOptions = S.columns.map((c) => ({ value: c.id, label: c.name }));
-  const projOptions = [{ value: "", label: "无项目" }].concat(S.projects.map((p) => ({ value: p.id, label: p.name })));
+  const projOptions = [{ value: "", label: "无项目" }].concat(S.projects.filter(p => p.myRole !== "viewer").map((p) => ({ value: p.id, label: p.name })));
   const priOptions = [
     { value: "high", label: "高 · 优先处理" },
     { value: "mid", label: "中 · 常规" },
     { value: "low", label: "低 · 有空再做" },
   ];
 
-  // 负责人选项：项目成员 + 自己
-  const assigneeOptions = [];
-  if (S.user) assigneeOptions.push({ value: S.user.id, label: `${S.user.displayName}（我）` });
-  if (task && task.projectId) {
-    S.members.filter((mm) => mm.projectId === task.projectId && mm.userId !== S.user.id && mm.user).forEach((mm) =>
-      assigneeOptions.push({ value: mm.userId, label: mm.user.displayName }));
-  }
-  const assigneeHtml = assigneeOptions.length
-    ? App.UI.selectHtml("assigneeId", [{ value: "", label: "未分配" }].concat(assigneeOptions), task ? task.assigneeId || "" : "")
-    : `<input class="input" value="仅你自己" disabled>`;
-
   // 前置任务（依赖）与里程碑：基于当前/目标项目
-  const curProjId = task ? task.projectId : (d.projectId || null);
-  const projTasks = S.tasks.filter((x) => x.projectId === curProjId && x.id !== (task ? task.id : null));
-  const depOptions = projTasks.map((x) => ({ value: x.id, label: x.title.length > 22 ? x.title.slice(0, 22) + "…" : x.title }));
-  const depSelHtml = depOptions.length
-    ? `<select class="select" name="dependencies" multiple size="4" style="min-height:96px">${depOptions.map((o) => `<option value="${o.value}" ${(task && (task.dependencies || []).includes(o.value)) ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}</select>
-       <div class="hint">按住 Ctrl/Cmd 可多选 · 前置任务完成前，本任务不建议开始</div>`
-    : `<div class="muted small">（在「所属项目」下创建其他任务后，可在此设置依赖）</div>`;
-  const msOptions = [{ value: "", label: "不归属里程碑" }].concat(S.milestones.filter((m) => m.projectId === curProjId).map((m) => ({ value: m.id, label: m.title })));
-  const msSelHtml = S.milestones.some((m) => m.projectId === curProjId)
-    ? App.UI.selectHtml("milestoneId", msOptions, task ? task.milestoneId || "" : "")
-    : `<div class="muted small">（暂无里程碑，可在「里程碑」模块创建）</div>`;
+  function renderDependencies(curProjId) {
+    const projTasks = S.tasks.filter((x) => x.projectId === curProjId && x.id !== (task ? task.id : null));
+    const depOptions = projTasks.map((x) => ({ value: x.id, label: x.title.length > 22 ? x.title.slice(0, 22) + "…" : x.title }));
+    const depSelHtml = depOptions.length
+      ? `<select class="select" name="dependencies" multiple size="4" style="min-height:96px">${depOptions.map((o) => `<option value="${o.value}" ${(task && (task.dependencies || []).includes(o.value)) ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}</select>
+         <div class="hint">按住 Ctrl/Cmd 可多选 · 前置任务完成前，本任务不建议开始</div>`
+      : `<div class="muted small">（在「所属项目」下创建其他任务后，可在此设置依赖）</div>`;
+    const msOptions = [{ value: "", label: "不归属里程碑" }].concat(S.milestones.filter((m) => m.projectId === curProjId).map((m) => ({ value: m.id, label: m.title })));
+    const msSelHtml = S.milestones.some((m) => m.projectId === curProjId)
+      ? App.UI.selectHtml("milestoneId", msOptions, task ? task.milestoneId || "" : "")
+      : `<div class="muted small">（暂无里程碑，可在「里程碑」模块创建）</div>`;
+    return `<div class="field"><label>归属里程碑</label>${msSelHtml}</div>
+      <div class="field"><label>前置任务（依赖）</label>${depSelHtml}</div>`;
+  }
 
   const tags = task ? task.tags || [] : (d.tags || []);
   const subs = task ? task.subtasks || [] : [];
@@ -70,19 +63,18 @@ function openTaskModal(task, opts = {}) {
       <input class="input" name="title" value="${escapeHtml(task ? task.title : (d.title || ""))}" placeholder="要做点什么？">
     </div>
     <div class="field">
-      <label>任务描述</label>
+      <label>工作要求</label>
       <textarea class="textarea" name="desc" rows="3" placeholder="补充细节（可选）">${escapeHtml(task ? task.desc || "" : "")}</textarea>
     </div>
     <div class="form-grid">
       <div class="field"><label>所属项目</label>${App.UI.selectHtml("projectId", projOptions, task ? task.projectId || "" : d.projectId || "")}</div>
-      <div class="field"><label>状态</label>${App.UI.selectHtml("colId", colOptions, task ? task.colId : (d.colId || S.columns[0].id))}</div>
+      <div class="field" data-personal-status><label>状态</label>${App.UI.selectHtml("colId", colOptions, task ? task.colId : (d.colId || S.columns[0].id))}</div>
       <div class="field"><label>优先级</label>${App.UI.selectHtml("priority", priOptions, task ? task.priority : (d.priority || "mid"))}</div>
       <div class="field"><label>截止日期</label><input class="input" type="date" name="dueDate" value="${escapeHtml(task ? task.dueDate || "" : d.dueDate || "")}"></div>
-      <div class="field"><label>开始日期（甘特图）</label><input class="input" type="date" name="startDate" value="${escapeHtml(task ? task.startDate || "" : "")}"></div>
-      <div class="field"><label>负责人</label>${assigneeHtml}</div>
-      <div class="field"><label>归属里程碑</label>${msSelHtml}</div>
-      <div class="field"><label>前置任务（依赖）</label>${depSelHtml}</div>
+      <div class="field"><label>开始日期</label><input class="input" type="date" name="startDate" value="${escapeHtml(task ? task.startDate || "" : App.todayStr())}"></div>
     </div>
+    <div class="form-grid" data-relations>${renderDependencies(task?.projectId || d.projectId || null)}</div>
+    <div data-people></div>
     <div class="field">
       <label>标签</label>
       <div class="tag-input-wrap" data-tagwrap>
@@ -95,7 +87,7 @@ function openTaskModal(task, opts = {}) {
       <div class="subtask-list">${subsHtml(subs)}</div>
       <button class="btn btn-sm mt-8" data-addsub>${App.ICONS.plus}添加子任务</button>
     </div>
-    ${!isNew ? `
+    ${!isNew && !task.projectId ? `
     <div class="field">
       <label>评论</label>
       <div class="card" style="padding:10px 12px;background:var(--surface-2);border:none">
@@ -115,6 +107,10 @@ function openTaskModal(task, opts = {}) {
   const m = App.UI.modal({ title: isNew ? "新建任务" : "编辑任务", body, footer, width: "wide" });
 
   /* 标签交互 */
+  WorkflowUI.configureTask(m.body, task);
+  m.body.querySelector("[name=projectId]").addEventListener("change", event => {
+    m.body.querySelector("[data-relations]").innerHTML = renderDependencies(event.target.value || null);
+  });
   const tagWrap = m.body.querySelector("[data-tagwrap]");
   const tagInput = tagWrap.querySelector(".tag-input");
   const tagList = [];
@@ -145,7 +141,7 @@ function openTaskModal(task, opts = {}) {
 
   /* 子任务交互 */
   const subList = m.body.querySelector(".subtask-list");
-  const subData = subs.slice();
+  const subData = subs.map(s => ({ ...s }));
   const renderSubs = () => { subList.innerHTML = subsHtml(subData); };
   m.body.querySelector("[data-addsub]").addEventListener("click", () => {
     const title = prompt("子任务标题", "");
@@ -201,7 +197,13 @@ function openTaskModal(task, opts = {}) {
       subtasks: subData.map((s) => ({ id: s.id, title: s.title, done: s.done })),
     };
     const as = m.body.querySelector("[name=assigneeId]");
-    if (as) data.assigneeId = as.value || null;
+    if (data.projectId) {
+      if (!data.dueDate || !data.startDate) return App.UI.toast("请填写任务开始和截止日期", "error");
+      delete data.colId;
+      data.assigneeId = as.value;
+      data.collaboratorIds = WorkflowUI.selected(m.body, "collaboratorIds");
+      data.ccIds = WorkflowUI.selected(m.body, "ccIds");
+    }
     const ms = m.body.querySelector("[name=milestoneId]");
     if (ms) data.milestoneId = ms.value || null;
     const dep = m.body.querySelector("[name=dependencies]");
@@ -215,7 +217,11 @@ function openTaskModal(task, opts = {}) {
     } catch (e) { App.UI.toast(e.message, "error"); }
   };
 
-  m.foot.querySelector("[data-save]").addEventListener("click", save);
+  m.foot.querySelector("[data-save]").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await save(); } finally { button.disabled = false; }
+  });
   m.foot.querySelector("[data-cancel]").addEventListener("click", () => m.close());
   if (!isNew) {
     m.foot.querySelector("[data-del]").addEventListener("click", async () => {
@@ -235,22 +241,9 @@ function openTaskModal(task, opts = {}) {
 function openProjectModal(proj) {
   const S = App.DB.state;
   const isNew = !proj;
-  const members = proj ? S.members.filter((mm) => mm.projectId === proj.id) : [];
-  const memberRows = members.length ? members.map((mm) => {
-    const roleOptions = [{ value: "owner", label: "负责人" }, { value: "editor", label: "可编辑" }, { value: "viewer", label: "只读" }];
-    const canManage = S.isAdmin || (proj && proj.myRole === "owner");
-    return `
-    <div class="list-item" style="padding:8px 6px">
-      ${App.v ? App.v.avatar(mm.user ? mm.user.displayName : "?") : `<span class="avatar">?</span>`}
-      <div class="flex-1" style="min-width:0">
-        <div class="li-title" style="font-size:13px">${escapeHtml(mm.user ? mm.user.displayName : "未知用户")}</div>
-        <div class="li-sub">${escapeHtml(mm.user ? mm.user.username : "")}</div>
-      </div>
-      ${canManage ? `<select class="select" data-role="${mm.userId}" style="min-width:86px;padding:5px 24px 5px 9px;font-size:12px">${roleOptions.map((r) => `<option value="${r.value}" ${mm.role === r.value ? "selected" : ""}>${r.label}</option>`).join("")}</select>` : `<span class="tag tag-gray">${({ owner: "负责人", editor: "可编辑", viewer: "只读" })[mm.role] || mm.role}</span>`}
-      ${canManage && mm.userId !== S.user.id ? `<button class="row-btn danger" data-delmember="${mm.userId}">${App.ICONS.close}</button>` : ""}
-    </div>`;
-  }).join("") : `<div class="muted small" style="padding:8px 2px">暂无成员</div>`;
-
+  const owner = proj?.ownerId || S.user.id;
+  const editors = proj ? WorkflowUI.memberIds(proj.id, "editor") : [];
+  const copies = proj ? WorkflowUI.memberIds(proj.id, "viewer") : [];
   const body = `
     <div class="field"><label>项目名称 <span class="req">*</span></label><input class="input" name="name" value="${escapeHtml(proj ? proj.name : "")}" placeholder="例如：灵思Agent 平台"></div>
     <div class="field"><label>项目描述</label><textarea class="textarea" name="desc" rows="3" placeholder="这个项目要达成什么？">${escapeHtml(proj ? proj.desc || "" : "")}</textarea></div>
@@ -258,23 +251,13 @@ function openProjectModal(proj) {
       <div class="field"><label>项目颜色</label>${App.UI.colorDotsHtml("color", App.PROJ_COLORS, proj ? proj.color : App.PROJ_COLORS[0])}</div>
       <div class="field"><label>状态</label>${App.UI.selectHtml("status", [{ value: "active", label: "进行中" }, { value: "archived", label: "已归档" }], proj ? proj.status : "active")}</div>
     </div>
-    ${!isNew ? `
-    <div class="field">
-      <label>项目成员（${members.length}）</label>
-      <div style="border-top:1px solid var(--border)">${memberRows}</div>
-      <div class="flex gap-8 mt-8">
-        <select class="select" data-adduser style="flex:1">
-          <option value="">选择用户添加…</option>
-          ${S.allUsers.filter((u) => u.id !== S.user.id && !members.find((mm) => mm.userId === u.id)).map((u) => `<option value="${u.id}">${escapeHtml(u.displayName)}（${escapeHtml(u.username)}）</option>`).join("")}
-        </select>
-        <select class="select" data-addrole style="width:100px">
-          <option value="editor">可编辑</option>
-          <option value="viewer">只读</option>
-        </select>
-        <button class="btn btn-sm" data-addmember ${S.isAdmin || proj.myRole === "owner" ? "" : "disabled"}>${App.ICONS.plus}添加</button>
-      </div>
-      <div class="hint">仅项目负责人可管理成员。给朋友分配「可编辑」即可共同协作。</div>
-    </div>` : ""}`;
+    <div class="form-grid">
+      <div class="field"><label>开始日期</label><input class="input" type="date" name="startDate" value="${escapeHtml(proj?.startDate || App.todayStr())}"></div>
+      <div class="field"><label>预计结束日期</label><input class="input" type="date" name="endDate" value="${escapeHtml(proj?.endDate || "")}"></div>
+    </div>
+    <div class="field"><label>项目负责人</label>${WorkflowUI.personSelect("ownerId", S.allUsers, owner)}</div>
+    <div class="field"><label>团队成员</label>${WorkflowUI.choose("memberIds", S.allUsers, editors)}</div>
+    <div class="field"><label>抄送人（只读）</label>${WorkflowUI.choose("ccIds", S.allUsers, copies)}</div>`;
 
   const footer = `
     ${!isNew ? `<button class="btn btn-danger" data-del style="margin-right:auto">${App.ICONS.trash}删除项目</button>` : ""}
@@ -291,31 +274,20 @@ function openProjectModal(proj) {
   });
 
   /* 成员管理 */
-  const addUser = m.body.querySelector("[data-adduser]");
-  if (addUser) {
-    m.body.querySelector("[data-addmember]").addEventListener("click", async () => {
-      const uid2 = addUser.value;
-      const role = m.body.querySelector("[data-addrole]").value;
-      if (!uid2) { App.UI.toast("请选择用户", "error"); return; }
-      try {
-        await App.DB.addMember(proj.id, uid2, role);
-        m.close(); openProjectModal(App.DB.state.projects.find((x) => x.id === proj.id));
-        App.UI.toast("成员已添加");
-      } catch (e) { App.UI.toast(e.message, "error"); }
-    });
-    m.body.querySelectorAll("[data-role]").forEach((sel) => sel.addEventListener("change", async () => {
-      try { await App.DB.addMember(proj.id, sel.dataset.role, sel.value); App.UI.toast("角色已更新"); } catch (e) { App.UI.toast(e.message, "error"); }
-    }));
-    m.body.querySelectorAll("[data-delmember]").forEach((b) => b.addEventListener("click", async () => {
-      const ok = await App.UI.confirm({ title: "移除成员", text: "确定移除该成员吗？", okText: "移除", danger: true });
-      if (!ok) return;
-      try {
-        await App.DB.removeMember(proj.id, b.dataset.delmember);
-        m.close(); openProjectModal(App.DB.state.projects.find((x) => x.id === proj.id));
-        App.UI.toast("成员已移除");
-      } catch (e) { App.UI.toast(e.message, "error"); }
-    }));
+  const ownerInput = m.body.querySelector("[name=ownerId]");
+  function reconcilePeople() {
+    const team = WorkflowUI.selected(m.body, "memberIds");
+    for (const input of m.body.querySelectorAll("input[type=checkbox]")) {
+      input.disabled = input.value === ownerInput.value || (input.name === "ccIds" && team.includes(input.value));
+      if (input.disabled) input.checked = false;
+    }
   }
+  ownerInput.addEventListener("change", () => {
+    const previous = m.body.querySelector(`input[name=memberIds][value="${owner}"]`);
+    if (previous && ownerInput.value !== owner) previous.checked = true;
+  });
+  m.body.addEventListener("change", reconcilePeople);
+  reconcilePeople();
 
   const save = async () => {
     const name = m.body.querySelector("[name=name]").value.trim();
@@ -323,15 +295,26 @@ function openProjectModal(proj) {
     const color = m.body.querySelector("[data-colorpicker=color] .color-dot.sel")?.dataset.color || App.PROJ_COLORS[0];
     const data = { name, desc: m.body.querySelector("[name=desc]").value.trim(), color, status: m.body.querySelector("[name=status]").value };
     try {
-      if (isNew) await App.DB.createProject(data);
-      else await App.DB.updateProject(proj.id, data);
+      data.startDate = m.body.querySelector("[name=startDate]").value;
+      data.endDate = m.body.querySelector("[name=endDate]").value;
+      if (!data.startDate || !data.endDate) return App.UI.toast("请填写项目起止日期", "error");
+      data.ownerId = ownerInput.value;
+      data.memberIds = WorkflowUI.selected(m.body, "memberIds");
+      data.ccIds = WorkflowUI.selected(m.body, "ccIds");
+      const saved = isNew ? await App.DB.createProject(data) : await App.DB.updateProject(proj.id, data);
+      await App.DB.bootstrap();
+      if (isNew) App.Router.go("tasks", "proj:" + saved.id);
       m.close();
       App.UI.toast(isNew ? "项目已创建" : "项目已更新");
       App.render();
     } catch (e) { App.UI.toast(e.message, "error"); }
   };
 
-  m.foot.querySelector("[data-save]").addEventListener("click", save);
+  m.foot.querySelector("[data-save]").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await save(); } finally { button.disabled = false; }
+  });
   m.foot.querySelector("[data-cancel]").addEventListener("click", () => m.close());
   if (!isNew) {
     m.foot.querySelector("[data-del]").addEventListener("click", async () => {
