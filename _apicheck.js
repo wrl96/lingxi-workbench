@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 
 const dir = __dirname;
-const FE_FILES = ["js/core.js", "js/views.js", "js/views-extra.js", "js/views-modal.js", "js/views-agent.js", "js/app.js", "js/ui.js"];
+const FE_FILES = ["js/core.js", "js/workflow.js", "js/agent-chat.js", "js/views.js", "js/views-extra.js", "js/views-modal.js", "js/views-agent.js", "js/app.js", "js/ui.js"];
 const BE_FILE = "server/server.js";
 
 /* ---------- 前端调用提取 ---------- */
@@ -22,7 +22,7 @@ function extractFrontend() {
       let method = (m[1] || m[2] || "").toUpperCase();
       if (method === "DEL") method = "DELETE";
       let raw = m[3];
-      let url = raw.slice(1, -1);
+      let url = raw.slice(1, -1).split(/[?#]/)[0];
       if (url.includes("${")) {
         // 已知资源名变量 ${col} 展开为具体集合；其余变量视为 :id
         if (/col\}/.test(url)) {
@@ -71,7 +71,6 @@ function extractBackend() {
     DYNAMIC.push({ method: "GET", pattern: `/api/${col}` }, { method: "POST", pattern: `/api/${col}` },
       { method: "PUT", pattern: `/api/${col}/:id` }, { method: "DELETE", pattern: `/api/${col}/:id` });
   }
-  // 画布：仅 POST 特殊处理（无 GET/PUT/DELETE 通用路由）
   return routes.concat(DYNAMIC);
 }
 
@@ -99,6 +98,7 @@ for (const c of fe) {
 console.log("======== 前端接口调用总数（去重）:", seen.size, " ========");
 console.log("\n--- ❌ 前端调用但后端未定义（悬空接口） ---");
 if (!missing.length) console.log("  （无）");
+else process.exitCode = 1;
 for (const m of missing) console.log(`  ${m.method.padEnd(6)} ${m.url.padEnd(34)} ← ${m.file}:${m.line}`);
 
 /* 后端 → 前端匹配（信息性） */

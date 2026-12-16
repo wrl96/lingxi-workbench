@@ -1,7 +1,7 @@
 /* ============================================================
    灵犀工作台 · 端到端回归测试（前后端一体）
    启动真实服务器 → 注册/登录/seed → 前端 vm 环境 → 全视图渲染 + API 链路
-   运行：node _regression.js
+   运行：npm test
    ============================================================ */
 "use strict";
 const fs = require("fs");
@@ -9,8 +9,9 @@ const path = require("path");
 const vm = require("vm");
 const { spawn } = require("child_process");
 
-const PORT = 3999;
-const BASE = `http://localhost:${PORT}`;
+if (!process.env.TEST_PORT || !process.env.PGDATABASE?.startsWith("lingxi_test_")) throw new Error("请使用 npm test 运行隔离测试");
+const PORT = Number(process.env.TEST_PORT);
+const BASE = `http://127.0.0.1:${PORT}`;
 const dir = __dirname;
 const node = process.execPath;
 
@@ -52,7 +53,7 @@ function makeFrontCtx(token) {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   if (token) ctx.localStorage.setItem("lingxi-token", token);
-  ["js/icons.js", "js/core.js", "js/ui.js", "js/views-modal.js", "js/views.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
+  ["js/icons.js", "js/core.js", "js/ui.js", "js/workflow.js", "js/views-modal.js", "js/views.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
     vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8"), ctx, { filename: f }));
 
   // DOM stub（足够支撑 render/bind 不抛错）
@@ -92,10 +93,22 @@ function makeFrontCtx(token) {
   ok(App.DB.state.projects.length >= 1 && App.DB.state.tasks.length >= 4, "bootstrap 拉取数据完整");
   ok(App.DB.state.user.role === "owner", "当前用户信息正确");
 
+  const { schedule, byDeadline } = vm.runInContext("WorkflowUI", f1.ctx);
+  const plan = { startDate: "2026-05-01", dueDate: "2026-05-10" };
+  for (const [day, expected] of [["01", 0], ["03", 0], ["04", 1], ["07", 2], ["10", 3], ["11", 4]]) {
+    ok(schedule(plan, "2026-05-" + day).index === expected, "时间进度分组 " + day);
+  }
+  ok(schedule({ ...plan, colId: "col_review" }, "2026-05-11").index === 5, "待验收不重复计为逾期");
+  ok(schedule({ ...plan, colId: "col_done" }, "2026-05-11").index === 6, "已完成分组优先");
+  ok(schedule({ ...plan, dueDate: "" }, "2026-05-11").index === 7, "未排期分组");
+  ok([{}, plan, { dueDate: "2026-05-09" }].sort(byDeadline)[1] === plan, "按截止日期排序，未排期置后");
+
   // 创建任务（前端 API → 后端 → 内存）
   const t = await App.DB.createTask({ title: "端到端测试任务", projectId: App.DB.state.projects[0].id, priority: "high" });
   ok(App.DB.state.tasks.some((x) => x.id === t.id), "createTask 同步到内存");
-  const t2 = await App.DB.updateTask(t.id, { colId: "col_done" });
+  await App.API.post(`/api/tasks/${t.id}/transition`, { action: "submit" });
+  const t2 = await App.API.post(`/api/tasks/${t.id}/transition`, { action: "approve" });
+  await App.DB.bootstrap();
   ok(t2.completedAt, "updateTask 完成状态由服务端写入");
   const cm = await App.DB.createComment(t.id, "这是端到端评论");
   ok(App.DB.state.comments.some((c) => c.id === cm.id), "createComment 成功");
