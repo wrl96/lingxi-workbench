@@ -1,45 +1,9 @@
 "use strict";
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
-const { once } = require("node:events");
-const { setTimeout: delay } = require("node:timers/promises");
+const { start, stop, call, base } = require("./fixture");
 const { randomUUID, createHash } = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
-
-const port = process.env.TEST_PORT;
-assert(port && process.env.PGDATABASE?.startsWith("lingxi_test_"));
-const base = "http://127.0.0.1:" + port;
-let server;
-
-async function start() {
-  server = spawn(process.execPath, ["server/server.js"], {
-    env: { ...process.env, PORT: port }, stdio: ["ignore", "ignore", "inherit"],
-  });
-  for (let i = 0; i < 60; i++) {
-    if (server.exitCode !== null) break;
-    try { if ((await fetch(base)).ok) return; } catch {}
-    await delay(100);
-  }
-  throw new Error("测试服务未启动");
-}
-
-async function stop() {
-  if (server && server.exitCode === null && !server.killed) {
-    server.kill();
-    await once(server, "exit");
-  }
-}
-
-async function call(token, url, body, status = 200, method = body ? "POST" : "GET") {
-  const response = await fetch(base + "/api/" + url, {
-    method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await response.json();
-  assert.equal(response.status, status, `${url} · ${data.error || response.status}`);
-  return data;
-}
 
 async function test() {
   const password = randomUUID();

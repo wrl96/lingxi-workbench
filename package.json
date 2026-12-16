@@ -7,6 +7,8 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server/server.js",
+    "test:load": "node --env-file-if-exists=.env test/run.js --load",
+    "test:collaboration": "node --env-file-if-exists=.env test/run.js --collaboration",
     "test:image": "docker run --rm -i --network none --entrypoint node lingxi-workbench-lingxi:latest - < test/image.js",
     "test": "node _apicheck.js && node --env-file-if-exists=.env test/run.js"
   },
