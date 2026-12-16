@@ -35,14 +35,46 @@ const db = new Proxy({}, {
     // Hand mutable handlers a private copy only for collections they touch.
     if (tx.draft[key] === committed[key] && committed[key] != null) {
       tx.draft[key] = structuredClone(committed[key]);
+    } else if (tx.partial.delete(key)) {
+      // A bulk handler after a targeted write may mutate any row. Keep already
+      // edited objects stable and detach the remaining shared rows first.
+      tx.draft[key].forEach((row, i, list) => {
+        if (row === committed[key][i]) list[i] = structuredClone(row);
+      });
     }
     return tx.draft[key];
   },
   set(_, key, value) {
-    context.getStore().draft[key] = value;
+    const tx = context.getStore();
+    tx.partial.delete(key);
+    tx.draft[key] = value;
     return true;
   },
 });
+
+// Targeted writes only append or replace a row, so indices of untouched rows
+// stay stable. Never hand out a mutable reference to the committed snapshot.
+function writableList(key) {
+  const tx = context.getStore();
+  if (!tx) throw new Error("写入必须在事务内执行");
+  if (tx.draft[key] === committed[key]) {
+    tx.draft[key] = committed[key].slice();
+    tx.partial.add(key);
+  }
+  return tx.draft[key];
+}
+
+function append(key, item) {
+  writableList(key).push(item);
+}
+
+function editOne(key, id) {
+  const list = writableList(key);
+  const i = list.findIndex(item => item.id === id);
+  if (i < 0) return null;
+  if (list[i] === committed[key][i]) list[i] = structuredClone(list[i]);
+  return list[i];
+}
 
 function rows(state, name) {
   if (!state) return new Map();
@@ -125,7 +157,7 @@ async function initialize(defaults, migrate) {
 // Serialize mutations, including scheduled actions. Side effects run only after COMMIT.
 function write(action) {
   const run = pending.then(async () => {
-    const transaction = { draft: { ...committed }, effects: [], rollback: [] };
+    const transaction = { draft: { ...committed }, partial: new Set(), effects: [], rollback: [] };
     try {
       const result = await context.run(transaction, action);
       await save(committed, transaction.draft);
@@ -145,4 +177,4 @@ function write(action) {
 
 function afterCommit(effect) { context.getStore().effects.push(effect); }
 function onRollback(effect) { context.getStore().rollback.push(effect); }
-module.exports = { db, config, dataDir, initialize, write, afterCommit, onRollback, close: () => client.end() };
+module.exports = { db, config, dataDir, initialize, write, editOne, append, afterCommit, onRollback, close: () => client.end() };

@@ -18,13 +18,36 @@ const FILE_DIR = path.join(DB.dataDir, "files");
 
 const db = DB.db;
 const Workflow = require("./workflow");
+const { createHash } = require("node:crypto");
 const { check, notify } = Workflow;
 const directoryEntry = u => ({ id: u.id, displayName: u.displayName });
 const taskFor = (user, id) => {
-  const task = db.tasks.find(t => t.id === id);
+  const task = DB.editOne("tasks", id);
   check(DB.canReadTask(user, task), "任务不存在或无权访问", 403);
   return task;
 };
+
+// Remember only the request digest and record ID. Never replay a cached response
+// after membership changes. The receipt commits in the same transaction as the write.
+function createOnce(user, scope, body, create, lookup) {
+  if (body.requestId === undefined) return create();
+  check(typeof body.requestId === "string" && /^[\w-]{8,80}$/.test(body.requestId), "请求编号无效");
+  const key = [user.id, scope, body.requestId].join(":");
+  const digest = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+  const now = DB.now();
+  const recent = (db.meta.recentCreates || []).filter(entry => now - entry.time < 86400000);
+  const previous = recent.find(entry => entry.key === key);
+  if (previous) {
+    check(previous.digest === digest, "该请求已保存，请刷新核对后再编辑", 409);
+    const item = lookup(previous.id);
+    check(item, "记录已删除或不再可见，请刷新", 409);
+    return item;
+  }
+  const item = create();
+  recent.push({ key, digest, time: now, id: item.id });
+  db.meta.recentCreates = recent.slice(-256);
+  return item;
+}
 
 /* ================= 基础工具 ================= */
 function json(res, code, data) {
@@ -202,7 +225,8 @@ on("GET", "/api/bootstrap", (req, res, _b, user) => {
 on("GET", "/api/projects", (req, res, _b, user) => ok(res, projectsFor(user)));
 
 on("POST", "/api/projects", async (req, res, body, user) => {
-  ok(res, Workflow.saveProject(user, body));
+  ok(res, createOnce(user, "project", body, () => Workflow.saveProject(user, body),
+    id => projectsFor(user).find(p => p.id === id)));
 });
 on("PUT", "/api/projects/:id", (req, res, body, user, [id]) => {
   const project = db.projects.find(p => p.id === id);
@@ -210,10 +234,11 @@ on("PUT", "/api/projects/:id", (req, res, body, user, [id]) => {
   ok(res, Workflow.saveProject(user, body, project));
 });
 
-on("DELETE", "/api/projects/:id", async (req, res, _b, user, m) => {
+on("DELETE", "/api/projects/:id", async (req, res, body, user, m) => {
   const p = db.projects.find((x) => x.id === m[0]);
   if (!p) return fail(res, 404, "项目不存在");
   if (!DB.isProjectAdmin(user, p.id)) return fail(res, 403, "仅项目负责人可删除");
+  Workflow.checkRevision(p, body);
   db.projects = db.projects.filter((x) => x.id !== p.id);
   delCascade(p.id);
   ok(res, { ok: true });
@@ -235,6 +260,7 @@ on("POST", "/api/projects/:id/members", async (req, res, body, user, m) => {
   const p = db.projects.find((x) => x.id === m[0]);
   if (!p) return fail(res, 404, "项目不存在");
   if (!DB.isProjectAdmin(user, p.id)) return fail(res, 403, "仅项目负责人可管理成员");
+  Workflow.checkRevision(p, body);
   const { userId, role } = body;
   check(["editor", "viewer", "owner"].includes(role), "角色无效");
   const roster = Workflow.projectRoster(p.id);
@@ -249,6 +275,7 @@ on("POST", "/api/projects/:id/members", async (req, res, body, user, m) => {
 on("DELETE", "/api/projects/:id/members/:userId", (req, res, body, user, [id, member]) => {
   const p = db.projects.find(x => x.id === id);
   check(p && DB.isProjectAdmin(user, id), "仅项目负责人可管理成员", 403);
+  Workflow.checkRevision(p, body);
   check(member !== p.ownerId, "请先转移项目负责人");
   const roster = Workflow.projectRoster(id);
   Workflow.updateMembers(p, p.ownerId, roster.memberIds.filter(x => x !== member), roster.ccIds.filter(x => x !== member));
@@ -274,10 +301,13 @@ on("PUT", "/api/columns/:id", async (req, res, body, user, m) => {
 });
 on("DELETE", "/api/columns/:id", async (req, res, _b, user, m) => {
   if (user.role !== "owner") return fail(res, 403, "仅管理员可改列");
-  check(!["col_doing", "col_done", "col_todo"].includes(m[0]), "系统状态不能删除");
+  check(!["col_doing", "col_done", "col_todo", "col_review"].includes(m[0]), "系统状态不能删除");
+  check(db.columns.some(c => c.id === m[0]), "列不存在", 404);
   if (db.columns.length <= 1) return fail(res, 400, "至少保留一列");
   const target = db.columns[0].id;
-  db.tasks.forEach((t) => { if (t.colId === m[0]) t.colId = target; });
+  db.tasks.forEach(t => {
+    if (!t.projectId && t.colId === m[0]) { t.colId = target; Workflow.touch(t); }
+  });
   db.columns = db.columns.filter((x) => x.id !== m[0]).map((x, i) => Object.assign({}, x, { order: i }));
   ok(res, db.columns);
 });
@@ -292,7 +322,8 @@ on("GET", "/api/tasks", (req, res, _b, user) => {
 });
 
 on("POST", "/api/tasks", (req, res, body, user) => {
-  ok(res, Workflow.present(user, Workflow.saveTask(user, body)));
+  const task = createOnce(user, "task", body, () => Workflow.saveTask(user, body), id => taskFor(user, id));
+  ok(res, Workflow.present(user, task));
 });
 on("PUT", "/api/tasks/:id", (req, res, body, user, [id]) => {
   const task = Workflow.saveTask(user, body, taskFor(user, id));
@@ -305,8 +336,14 @@ on("POST", "/api/tasks/:id/transition", (req, res, body, user, [id]) => {
 on("DELETE", "/api/tasks/:id", (req, res, body, user, [id]) => {
   const t = taskFor(user, id);
   check(Workflow.permissions(user, t).remove, "没有权限", 403);
+  Workflow.checkRevision(t, body);
   db.tasks = db.tasks.filter((x) => x.id !== t.id);
-  db.tasks.forEach((x) => { if (x.dependencies && x.dependencies.includes(t.id)) x.dependencies = x.dependencies.filter((d) => d !== t.id); });
+  db.tasks.forEach(x => {
+    if (x.dependencies?.includes(t.id)) {
+      x.dependencies = x.dependencies.filter(d => d !== t.id);
+      Workflow.touch(x);
+    }
+  });
   db.timeLogs = db.timeLogs.filter((l) => l.taskId !== t.id);
   db.comments = db.comments.filter((c) => c.taskId !== t.id);
   ok(res, { ok: true });
@@ -399,7 +436,9 @@ function projectResource(col, uidPrefix) {
     if (!DB.canEditItem(user, it)) return fail(res, 403, "没有权限");
     db[col] = db[col].filter((x) => x.id !== it.id);
     if (col === "milestones") {
-      db.tasks.forEach((t) => { if (t.milestoneId === it.id) t.milestoneId = null; });
+      db.tasks.forEach(t => {
+        if (t.milestoneId === it.id) { t.milestoneId = null; Workflow.touch(t); }
+      });
     }
     ok(res, { ok: true });
   });
@@ -459,14 +498,17 @@ on("GET", "/api/tasks/:id/comments", (req, res, _b, user, m) => {
   ok(res, list);
 });
 on("POST", "/api/tasks/:id/comments", async (req, res, body, user, m) => {
-  const t = db.tasks.find((x) => x.id === m[0]);
+  const t = DB.editOne("tasks", m[0]);
   if (!t) return fail(res, 404, "任务不存在");
   if (!Workflow.permissions(user, t).comment) return fail(res, 403, "没有权限");
   const content = String(body.content || "").trim();
   if (!content) return fail(res, 400, "评论内容不能为空");
-  const c = { id: DB.uid("cm_"), taskId: t.id, projectId: t.projectId, userId: user.id, content: content.slice(0, 2000), createdAt: DB.now() };
-  db.comments.push(c);
-  Workflow.announce(t, user, "新评论", c.content);
+  const c = createOnce(user, "comment:" + t.id, body, () => {
+    const item = { id: DB.uid("cm_"), taskId: t.id, projectId: t.projectId, userId: user.id, content: content.slice(0, 2000), createdAt: DB.now() };
+    DB.append("comments", item);
+    Workflow.announce(t, user, "新评论", item.content);
+    return item;
+  }, id => db.comments.find(comment => comment.id === id));
   const u = DB.findUser(c.userId);
   ok(res, Object.assign({}, c, { user: u ? directoryEntry(u) : null }));
 });
@@ -935,7 +977,9 @@ const server = http.createServer(async (req, res) => {
     else serveStatic(req, res, pathname);
   } catch (err) {
     if (!err.status) console.error("请求失败", err.code || err.name, err.stack?.split("\n")[1]);
-    if (!res.headersSent) fail(res, err.status || 500, err.status ? err.message : "请求失败，请重试");
+    if (res.headersSent) return;
+    if (err.stale) return json(res, 409, { error: err.message, stale: true });
+    fail(res, err.status || 500, err.status ? err.message : "请求失败，请重试");
   }
 });
 
