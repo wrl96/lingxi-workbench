@@ -6,7 +6,8 @@
 "use strict";
 const DB = require("./db");
 
-const db = DB.load();
+const db = DB.db;
+const Workflow = require("./workflow");
 
 /* ================= 工具注册表（统一入口，LLM 预留） =================
    每个工具：{ name, desc, params: [{name, required, desc}], run(ctx, args) }
@@ -18,7 +19,7 @@ const TOOLS = [
     params: [{ name: "projectId", required: false, desc: "限定项目（可选）" }],
     run: (ctx, args) => {
       const today = DB.dayStr();
-      const tasks = DB.visibleTasks(ctx.user).filter((t) => t.dueDate && t.dueDate < today && t.colId !== "col_done");
+      const tasks = DB.visibleTasks(ctx.user).filter((t) => t.dueDate && t.dueDate < today && Workflow.isActive(t));
       return { ok: true, data: tasks.map((t) => ({ id: t.id, title: t.title, dueDate: t.dueDate, projectId: t.projectId })) };
     },
   },
@@ -26,56 +27,40 @@ const TOOLS = [
     name: "create_task", level: "write", desc: "创建任务（LLM 预留）",
     params: [{ name: "title", required: true, desc: "标题" }, { name: "projectId", required: false, desc: "项目" }, { name: "dueDate", required: false, desc: "截止 YYYY-MM-DD" }, { name: "priority", required: false, desc: "high/mid/low" }],
     run: (ctx, args) => {
-      if (!args.title) return { ok: false, error: "缺少标题" };
-      if (args.projectId && !DB.canWriteProject(ctx.user, args.projectId)) args = Object.assign({}, args, { projectId: null }); // 无该项目写权限时降级为未分配任务，保证创建成功
-      const t = { id: DB.uid("t_"), title: String(args.title).slice(0, 200), desc: "", projectId: args.projectId || null,
-        colId: db.columns[0].id, priority: ["high", "mid", "low"].includes(args.priority) ? args.priority : "mid",
-        dueDate: args.dueDate || "", startDate: "", tags: [], subtasks: [], assigneeId: null,
-        createdAt: DB.now(), completedAt: null, order: db.tasks.length };
-      db.tasks.push(t);
-      DB.persist();
-      return { ok: true, data: t };
+      return { ok: true, data: Workflow.saveTask(ctx.user, args) };
     },
   },
   {
     name: "move_task", level: "write", desc: "移动任务到指定状态列（LLM 预留）",
     params: [{ name: "taskId", required: true, desc: "任务 ID" }, { name: "colId", required: true, desc: "目标列 ID" }],
-    run: (ctx, args) => {
-      const t = db.tasks.find((x) => x.id === args.taskId);
-      if (!t) return { ok: false, error: "任务不存在" };
-      if (!DB.canWriteProject(ctx.user, t.projectId)) return { ok: false, error: "无权限" };
-      t.colId = args.colId;
-      t.completedAt = args.colId === "col_done" ? DB.now() : null;
-      DB.persist();
-      return { ok: true, data: t };
-    },
+    run: updateFromTool,
   },
   {
-    name: "send_notification", level: "safe", desc: "给指定用户发送站内通知（LLM 预留）",
+    name: "send_notification", level: "write", desc: "给指定用户发送站内通知（LLM 预留）",
     params: [{ name: "userId", required: true, desc: "用户 ID" }, { name: "title", required: true, desc: "标题" }, { name: "desc", required: false, desc: "内容" }, { name: "link", required: false, desc: "跳转链接" }],
     run: (ctx, args) => {
       if (ctx.user.role !== "owner" && args.userId !== ctx.user.id) return { ok: false, error: "只能给自己发通知" };
       db.notifications.push({ id: DB.uid("n_"), userId: args.userId, title: String(args.title).slice(0, 80), desc: String(args.desc || "").slice(0, 300), link: args.link || "", read: false, createdAt: DB.now() });
-      DB.persist();
       return { ok: true };
     },
   },
   {
     name: "update_task", level: "write", desc: "更新任务字段（状态/截止/优先级/负责人等，LLM 与建议动作共用）",
     params: [{ name: "taskId", required: true, desc: "任务 ID" }, { name: "colId", required: false, desc: "目标状态列" }, { name: "dueDate", required: false, desc: "截止 YYYY-MM-DD（可传空串清除）" }, { name: "priority", required: false, desc: "high/mid/low" }, { name: "assigneeId", required: false, desc: "负责人用户 ID（可传 null 清除）" }],
-    run: (ctx, args) => {
-      const t = db.tasks.find((x) => x.id === args.taskId);
-      if (!t) return { ok: false, error: "任务不存在" };
-      if (!DB.canWriteProject(ctx.user, t.projectId)) return { ok: false, error: "无权限" };
-      if (args.colId !== undefined) { t.colId = args.colId; t.completedAt = args.colId === "col_done" ? DB.now() : null; }
-      if (args.dueDate !== undefined) t.dueDate = args.dueDate || "";
-      if (args.priority !== undefined && ["high", "mid", "low"].includes(args.priority)) t.priority = args.priority;
-      if (args.assigneeId !== undefined) t.assigneeId = args.assigneeId || null;
-      DB.persist();
-      return { ok: true, data: { id: t.id, title: t.title, colId: t.colId, dueDate: t.dueDate } };
-    },
+    run: updateFromTool,
   },
 ];
+
+function updateFromTool(ctx, args) {
+  const task = db.tasks.find(t => t.id === args.taskId);
+  Workflow.check(DB.canReadTask(ctx.user, task), "无权操作此任务", 403);
+  if (task.projectId && args.colId === "col_done") {
+    return { ok: true, data: Workflow.transition(ctx.user, task, { action: "submit" }) };
+  }
+  const { colId, dueDate, priority, assigneeId } = args;
+  const data = Workflow.saveTask(ctx.user, { colId, dueDate, priority, assigneeId }, task);
+  return { ok: true, data };
+}
 
 function findTool(name) { return TOOLS.find((t) => t.name === name); }
 
@@ -104,12 +89,14 @@ const SKILLS = {
     run(user, params) {
       const weekAgo = dayOffset(-6);
       const inProj = (t) => !params.projectId || t.projectId === params.projectId;
-      const done = db.tasks.filter((t) => inProj(t) && t.colId === "col_done" && t.completedAt && t.completedAt >= new Date(weekAgo).getTime());
-      const doing = db.tasks.filter((t) => inProj(t) && t.colId !== "col_done");
-      const newTasks = db.tasks.filter((t) => inProj(t) && t.createdAt >= new Date(weekAgo).getTime());
-      const logs = db.timeLogs.filter((l) => l.date >= weekAgo);
+      const visible = DB.visibleTasks(user);
+      const taskIds = new Set(visible.filter(inProj).map(t => t.id));
+      const done = visible.filter((t) => inProj(t) && t.colId === "col_done" && t.completedAt && t.completedAt >= new Date(weekAgo).getTime());
+      const doing = visible.filter((t) => inProj(t) && Workflow.isActive(t));
+      const newTasks = visible.filter((t) => inProj(t) && t.createdAt >= new Date(weekAgo).getTime());
+      const logs = db.timeLogs.filter(l => l.date >= weekAgo && (taskIds.has(l.taskId) || (!params.projectId && l.userId === user.id)));
       const mins = logs.reduce((s, l) => s + (l.minutes || 0), 0);
-      const dueSoon = db.tasks.filter((t) => inProj(t) && t.colId !== "col_done" && t.dueDate && t.dueDate >= DB.dayStr() && t.dueDate <= dayOffset(7));
+      const dueSoon = visible.filter((t) => inProj(t) && Workflow.isActive(t) && t.dueDate && t.dueDate >= DB.dayStr() && t.dueDate <= dayOffset(7));
       const scope = params.projectId ? `（项目：${projName(params.projectId)}）` : "（全部项目）";
       const text = [
         `## 本周周报 ${scope}`,
@@ -136,18 +123,20 @@ const SKILLS = {
     ],
     run(user, params) {
       const today = DB.dayStr();
-      const overdue = DB.visibleTasks(user).filter((t) => (!params.projectId || t.projectId === params.projectId) && t.dueDate && t.dueDate < today && t.colId !== "col_done");
+      const overdue = DB.visibleTasks(user).filter((t) => (!params.projectId || t.projectId === params.projectId) && t.dueDate && t.dueDate < today && Workflow.isActive(t));
       const text = overdue.length
         ? [`## 逾期扫描结果`, `发现 **${overdue.length}** 个逾期任务：`, ``,
           ...overdue.map((t) => `- ${t.title}（应于 ${t.dueDate} 完成）${projName(t.projectId) ? " · " + projName(t.projectId) : ""}`)].join("\n")
         : `## 逾期扫描结果\n\n当前没有逾期任务，一切尽在掌控 🎉`;
       if (params.notify && overdue.length) {
         const targets = new Set([user.id]);
-        db.projectMembers.forEach((m) => { if (overdue.some((t) => t.projectId === m.projectId)) targets.add(m.userId); });
-        targets.forEach((uid2) => {
-          db.notifications.push({ id: DB.uid("n_"), userId: uid2, title: `⏰ ${overdue.length} 个任务已逾期`, desc: overdue.slice(0, 5).map((t) => t.title).join("、") + (overdue.length > 5 ? ` 等 ${overdue.length} 项` : ""), link: "#/tasks", read: false, createdAt: DB.now() });
-        });
-        DB.persist();
+        for (const task of overdue) {
+          if (Workflow.permissions(user, task).comment) targets.add(task.assigneeId);
+        }
+        for (const id of targets) {
+          const mine = overdue.filter(t => (id === user.id || t.assigneeId === id) && DB.canReadTask({ id }, t));
+          if (mine.length) Workflow.notify(id, `${mine.length} 个任务已逾期`, mine.slice(0, 5).map(t => t.title).join("、"));
+        }
         return { text: text + `\n\n已向 ${targets.size} 位成员发送提醒通知。` };
       }
       return { text };
@@ -163,12 +152,13 @@ const SKILLS = {
       projects.forEach((p) => {
         const tasks = db.tasks.filter((t) => t.projectId === p.id);
         const done = tasks.filter((t) => t.colId === "col_done").length;
-        const overdue = tasks.filter((t) => t.dueDate && t.dueDate < DB.dayStr() && t.colId !== "col_done").length;
+        const overdue = tasks.filter((t) => t.dueDate && t.dueDate < DB.dayStr() && Workflow.isActive(t)).length;
         const progress = tasks.length ? Math.round(done / tasks.length * 100) : 0;
-        const recentLogs = db.timeLogs.filter((l) => db.tasks.some((t) => t.id === l.taskId && t.projectId === p.id)).length;
+        const ids = new Set(tasks.map(t => t.id));
+        const recentLogs = db.timeLogs.filter(l => ids.has(l.taskId)).length;
         lines.push(`### ${p.name}`);
         lines.push(`- 进度 ${progress}%（${done}/${tasks.length}）· 逾期 ${overdue} · 时间记录 ${recentLogs} 条`);
-        const hot = tasks.filter((t) => t.colId !== "col_done").slice(0, 3);
+        const hot = tasks.filter((t) => Workflow.isActive(t)).slice(0, 3);
         if (hot.length) lines.push(`- 进行中：${hot.map((t) => t.title).join("、")}`);
         lines.push("");
       });
@@ -182,7 +172,7 @@ const SKILLS = {
     run(user, params) {
       const threshold = params.threshold || 50;
       const soon = dayOffset(30);
-      const goals = db.goals.filter((g) => g.userId === user.id || db.projects.some((p) => p.id === g.projectId));
+      const goals = DB.visibleItems(user, "goals");
       const lines = ["## 目标进度预警", ""];
       let warn = 0;
       goals.forEach((g) => {
@@ -208,10 +198,10 @@ const SKILLS = {
     run(user, params) {
       const today = DB.dayStr();
       const tasks = DB.visibleTasks(user);
-      const due = tasks.filter((t) => t.dueDate === today && t.colId !== "col_done");
-      const overdue = tasks.filter((t) => t.dueDate && t.dueDate < today && t.colId !== "col_done");
-      const doing = tasks.filter((t) => t.colId !== "col_done").length;
-      const events = db.events.filter((e) => e.date === today);
+      const due = tasks.filter((t) => t.dueDate === today && Workflow.isActive(t));
+      const overdue = tasks.filter((t) => t.dueDate && t.dueDate < today && Workflow.isActive(t));
+      const doing = tasks.filter((t) => Workflow.isActive(t)).length;
+      const events = DB.visibleItems(user, "events").filter((e) => e.date === today);
       const lines = [
         `## 今日摘要 · ${today}`,
         ``,
@@ -242,7 +232,7 @@ const SKILLS = {
         if (!ts.length) return;
         any = true;
         const done = ts.filter((t) => isDone(t)).length;
-        const overdue = ts.filter((t) => t.dueDate && t.dueDate < today && !isDone(t));
+        const overdue = ts.filter((t) => t.dueDate && t.dueDate < today && Workflow.isActive(t));
         const blocked = ts.filter((t) => !isDone(t) && (t.dependencies || []).some((d) => { const dep = taskById(d); return dep && !isDone(dep); }));
         const msRisks = db.milestones.filter((ms) => ms.projectId === p.id && ms.endDate && ms.endDate >= today && ms.endDate <= dayOffset(14));
         const minutes = db.timeLogs.filter((l) => { const t = l.taskId ? taskById(l.taskId) : null; return t && t.projectId === p.id; }).reduce((s, l) => s + (l.minutes || 0), 0);
@@ -300,11 +290,12 @@ const SKILLS = {
     params: [],
     run(user, params) {
       const tasks = DB.visibleTasks(user);
+      const visibleIds = new Set(tasks.map(t => t.id));
       const members = db.users.map((u) => {
         const mine = tasks.filter((t) => t.assigneeId === u.id);
         return { u, total: mine.length, doing: mine.filter((t) => !isDone(t)).length,
-          overdue: mine.filter((t) => t.dueDate && t.dueDate < DB.dayStr() && !isDone(t)).length,
-          minutes: db.timeLogs.filter((l) => l.userId === u.id).reduce((s, l) => s + (l.minutes || 0), 0) };
+          overdue: mine.filter((t) => t.dueDate && t.dueDate < DB.dayStr() && Workflow.isActive(t)).length,
+          minutes: db.timeLogs.filter(l => l.userId === u.id && (l.userId === user.id || visibleIds.has(l.taskId))).reduce((s, l) => s + (l.minutes || 0), 0) };
       }).filter((x) => x.total > 0 || x.minutes > 0).sort((a, b) => b.total - a.total);
       const lines = ["## 负载分析", ""];
       const actions = [];
@@ -328,9 +319,9 @@ const SKILLS = {
       const today = DB.dayStr();
       const inProj = (t) => !params.projectId || t.projectId === params.projectId;
       const tasks = DB.visibleTasks(user).filter(inProj);
-      const overdue = tasks.filter((t) => t.dueDate && t.dueDate < today && !isDone(t));
+      const overdue = tasks.filter((t) => t.dueDate && t.dueDate < today && Workflow.isActive(t));
       const blocked = tasks.filter((t) => !isDone(t) && (t.dependencies || []).some((d) => { const dep = taskById(d); return dep && !isDone(dep); }));
-      const msNear = db.milestones.filter((ms) => (!params.projectId || ms.projectId === params.projectId) && ms.endDate && ms.endDate >= today && ms.endDate <= dayOffset(14));
+      const msNear = DB.visibleItems(user, "milestones").filter((ms) => (!params.projectId || ms.projectId === params.projectId) && ms.endDate && ms.endDate >= today && ms.endDate <= dayOffset(14));
       const goalsBehind = db.goals.filter((g) => g.userId === user.id && g.dueDate && g.dueDate <= dayOffset(30) && (g.krs || []).length && (g.krs.reduce((s, k) => s + (k.value || 0), 0) / g.krs.length < 50));
       const high = overdue.length + msNear.length;
       const mid = blocked.length + goalsBehind.length;
@@ -354,19 +345,7 @@ const SKILLS = {
   },
 };
 
-function findSkill(name) { return SKILLS[name]; }
-
-/* 技能运行（统一入口） */
-function runSkill(user, skillName, params = {}) {
-  const skill = findSkill(skillName);
-  if (!skill) throw new Error("技能不存在: " + skillName);
-  const result = skill.run(user, params || {});
-  db.agentLogs = db.agentLogs || [];
-  db.agentLogs.push({ id: DB.uid("al_"), skill: skillName, label: skill.label, params: params || {}, status: "ok", createdAt: DB.now() });
-  if (db.agentLogs.length > 200) db.agentLogs = db.agentLogs.slice(-200);
-  DB.persist();
-  return result;
-}
+function findSkill(name) { return Object.hasOwn(SKILLS, name) ? SKILLS[name] : null; }
 
 /* ================= cron 规则引擎 ================= */
 /* 支持格式："分 时 日 月 周"（0-59, 0-23, 1-31, 1-12, 0-6），* 通配 */
@@ -388,7 +367,8 @@ let scheduler = null;
 function startScheduler() {
   if (scheduler) return scheduler;
   scheduler = setInterval(() => {
-    try {
+    if (!db.agentRules.some(rule => rule.enabled)) return;
+    DB.write(() => {
       const now = new Date();
       (db.agentRules || []).forEach((r) => {
         if (!r.enabled || r.triggerType !== "cron") return;
@@ -415,9 +395,8 @@ function startScheduler() {
             r.lastMessage = "已自动熔断（连续失败 " + r.failCount + " 次），可在 Agent 页重新启用";
           }
         }
-        DB.persist();
       });
-    } catch (e) { console.error("[agent] 调度异常:", e.message); }
+    }).catch(e => console.error("[agent] 调度异常:", e.message));
   }, 30000);
   return scheduler;
 }
@@ -516,7 +495,7 @@ function extractParams(text, def, user) {
   } else if (def.intent === "complete_task" || def.intent === "start_task") {
     const m = t.match(/(?:完成|做完|搞定|开始做|开始|开工)\s*「?([^「」的，。；]+?)(?:任务)?/);
     if (m) {
-      const tasks = DB.visibleTasks(user).filter((x) => x.colId !== "col_done" && x.title.includes(m[1]));
+      const tasks = DB.visibleTasks(user).filter((x) => Workflow.isActive(x) && x.title.includes(m[1]));
       if (tasks.length === 1) out.taskId = tasks[0].id;
       else if (tasks.length > 1) out.__ambiguous = tasks.slice(0, 5).map((x) => x.title);
     }
@@ -528,9 +507,13 @@ function extractParams(text, def, user) {
 const sessions = new Map();
 const SESSION_TTL = 30 * 60 * 1000;
 function getSession(userId, sessionId) {
-  const key = sessionId || String(userId);
+  for (const [key, value] of sessions) {
+    if (Date.now() - value.updatedAt > SESSION_TTL) sessions.delete(key);
+  }
+  if (sessions.size >= 1000) sessions.delete(sessions.keys().next().value);
+  const key = JSON.stringify([userId, sessionId || ""]);
   let s = sessions.get(key);
-  if (!s || Date.now() - s.updatedAt > SESSION_TTL) {
+  if (!s) {
     s = { key, userId, state: "idle", lastIntent: null, pendingParams: [], collected: {}, askedCount: {}, context: [], llmHistory: [], updatedAt: Date.now() };
     sessions.set(key, s);
   }
@@ -554,9 +537,9 @@ function logRun(entry) {
     createdAt: DB.now(), userId: entry.userId || null,
   }));
   if (db.agentLogs.length > 300) db.agentLogs = db.agentLogs.slice(-300);
-  DB.persist();
 }
 function runSkill(user, skillName, params = {}, meta = {}) {
+  if (params.projectId && !DB.canReadProject(user, params.projectId)) throw new Error("无权访问此项目");
   const skill = findSkill(skillName);
   if (!skill) throw new Error("技能不存在: " + skillName);
   const t0 = Date.now();
@@ -572,17 +555,16 @@ function runSkill(user, skillName, params = {}, meta = {}) {
 
 /* ---------- 运维开关（M8.8 / 成本预留 M8.7） ---------- */
 function getControls() {
-  if (!db.agentConfig) db.agentConfig = {};
-  if (!db.agentConfig.controls) db.agentConfig.controls = { enabled: true, maxRunsPerDay: 300, ruleBreaker: { enabled: true, threshold: 3 }, llmMaxCallsPerDay: 100 };
-  return db.agentConfig.controls;
+  return db.agentConfig?.controls || { enabled: true, maxRunsPerDay: 300, ruleBreaker: { enabled: true, threshold: 3 }, llmMaxCallsPerDay: 100 };
 }
 function setControls(patch) {
   const c = getControls();
+  db.agentConfig ||= {};
+  db.agentConfig.controls = c;
   if (patch.enabled !== undefined) c.enabled = !!patch.enabled;
   if (patch.maxRunsPerDay !== undefined) c.maxRunsPerDay = Math.max(1, +patch.maxRunsPerDay || 300);
   if (patch.llmMaxCallsPerDay !== undefined) c.llmMaxCallsPerDay = Math.max(1, +patch.llmMaxCallsPerDay || 100);
   if (patch.ruleBreaker !== undefined) { c.ruleBreaker = Object.assign(c.ruleBreaker || {}, { enabled: patch.ruleBreaker.enabled !== undefined ? !!patch.ruleBreaker.enabled : true, threshold: +patch.ruleBreaker.threshold || 3 }); }
-  DB.persist();
   return c;
 }
 function runsToday() {
@@ -608,6 +590,7 @@ function auditReport() {
 
 /* ---------- 主对话流程（M2/M3/M4/M6 落地） ---------- */
 function intentChat(user, sessionId, text, requestId) {
+  if (requestId) requestId = JSON.stringify([user.id, sessionId, requestId]);
   if (requestId && idempotent.has(requestId)) return idempotent.get(requestId);
   const controls = getControls();
   if (!controls.enabled) return { reply: "Agent 已被管理员停用，可在「配置与日志」重新开启。", actions: [], source: { intent: "disabled" } };
@@ -630,7 +613,7 @@ function intentChat(user, sessionId, text, requestId) {
       if (pending === "title") {
         session.collected.title = t.slice(0, 80);
       } else if (pending === "taskId") {
-        const tasks = DB.visibleTasks(user).filter((x) => x.colId !== "col_done" && x.title.includes(t));
+        const tasks = DB.visibleTasks(user).filter((x) => Workflow.isActive(x) && x.title.includes(t));
         if (tasks.length === 1) session.collected.taskId = tasks[0].id;
         else {
           session.askedCount.taskId = (session.askedCount.taskId || 0) + 1;
@@ -809,6 +792,7 @@ function buildToolSchema() {
 async function callLLMChat(cfg, messages, tools) {
   const base = (cfg.baseUrl || LLM_PROVIDER_DEFAULTS[cfg.provider] || "").replace(/\/+$/, "");
   if (!base) throw new Error("未配置 LLM Base URL");
+  if (new URL(base).protocol !== "https:") throw new Error("模型服务需要 HTTPS");
   const url = base + "/chat/completions";
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 60000);
@@ -817,7 +801,7 @@ async function callLLMChat(cfg, messages, tools) {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + cfg.apiKey },
       body: JSON.stringify({ model: cfg.model || "deepseek-chat", messages, tools, tool_choice: "auto", temperature: 0.2 }),
-      signal: ac.signal,
+      signal: ac.signal, redirect: "error",
     });
     if (!resp.ok) throw new Error("LLM HTTP " + resp.status);
     const data = await resp.json();
@@ -836,21 +820,22 @@ async function llmChat(user, sessionId, text, requestId, notify) {
   const cfg = (db.agentConfig && db.agentConfig.llm) || {};
   if (!cfg.enabled || !cfg.apiKey) return null;
   const controls = getControls();
+  if (!controls.enabled) return null;
   if (controls.llmMaxCallsPerDay && llmCallsToday() >= controls.llmMaxCallsPerDay) return null;
   llmCallCount++;
 
   const cols = (db.columns || []).map((c) => ({ id: c.id, name: c.name }));
-  const projs = db.projects.map((p) => ({ id: p.id, name: p.name, writable: DB.canWriteProject(user, p.id) }));
-  const tasks = DB.visibleTasks(user).filter((t) => t.colId !== "col_done").slice(0, 80)
+  const projs = db.projects.filter(p => DB.canReadProject(user, p.id)).map((p) => ({ id: p.id, name: p.name, writable: DB.canWriteProject(user, p.id) }));
+  const tasks = DB.visibleTasks(user).filter((t) => Workflow.isActive(t)).slice(0, 80)
     .map((t) => ({ id: t.id, title: t.title, projectId: t.projectId, dueDate: t.dueDate }));
-  const users = (db.users || []).map((u) => ({ id: u.id, name: u.name, role: u.role })).slice(0, 50);
+  const users = db.users.filter(u => u.id === user.id || db.projectMembers.some(m => m.userId === u.id && DB.canReadProject(user, m.projectId))).map(u => ({ id: u.id, name: u.displayName })).slice(0, 50);
 
   const systemPrompt =
     "你是「灵犀工作台」的内置智能助手，帮助用户用自然语言操作项目管理工作台。你可以通过调用工具来完成任务。\n" +
     "当前日期：" + todayDesc() + "。涉及相对日期（今天/明天/后天/周X/下周一/月底等）必须据此换算为绝对日期 YYYY-MM-DD，不要反问用户「今天是几号」。\n" +
     "规则：\n" +
-    "1) read/safe 级工具（list_overdue_tasks、send_notification）可直接调用执行；\n" +
-    "2) write 级工具（create_task、move_task、update_task）你必须直接调用对应工具并给出参数，不要仅在文字里描述「请确认/我会帮你建」，也不要反问用户是否要创建——系统会自动生成确认按钮，用户点击后才生效；\n" +
+    "1) read 级工具（list_overdue_tasks）可直接调用执行；\n" +
+    "2) write 级工具（create_task、move_task、update_task、send_notification）你必须直接调用对应工具并给出参数，不要仅在文字里描述「请确认/我会帮你建」，也不要反问用户是否要创建——系统会自动生成确认按钮，用户点击后才生效；\n" +
     "3) 严格基于下面提供的真实数据，不要编造任务/项目/用户，参数里的 id 必须来自上下文；创建任务时 projectId 只能使用 writable=true 的项目，若没有 writable 项目则不传 projectId（任务将创建为未分配）；\n" +
     "4) 状态列 id：完成用 'col_done'，开始/进行中用第一个列 id；\n" +
     "5) 用简体中文回复，简洁友好；执行写操作时直接 emit 工具调用，不要只用文字回应。\n" +
@@ -907,7 +892,7 @@ async function llmChat(user, sessionId, text, requestId, notify) {
     if (!tool) continue;
     let args = {};
     try { args = JSON.parse(fn.arguments || "{}"); } catch (e) { args = {}; }
-    if (tool.level === "write") {
+    if (tool.level !== "read") {
       const label = (tool.name === "create_task" && args.title ? "创建任务「" + args.title + "」" : tool.desc || tool.name) + (args.dueDate ? "（截止 " + args.dueDate + "）" : "");
       actions.push({ label, tool: tool.name, args, level: "write", intent: null });
     } else {
@@ -930,7 +915,7 @@ async function llmChat(user, sessionId, text, requestId, notify) {
     { role: "user", content: "请用简体中文、简洁地告诉我你做了什么，或准备了哪些待确认操作。" },
   ];
   try {
-    const m2 = await callLLMChat(cfg, followMessages, tools);
+    const m2 = executed.length && !actions.length ? await callLLMChat(cfg, followMessages, tools) : null;
     reply = (m2 && m2.content ? m2.content : "").trim();
   } catch (e) { reply = ""; }
   if (!reply) {
@@ -943,8 +928,11 @@ async function llmChat(user, sessionId, text, requestId, notify) {
 }
 
 /* ---------- 执行统计聚合（M7） ---------- */
-function stats() {
-  const logs = db.agentLogs || [];
+function visibleLogs(user) {
+  return user.role === "owner" ? db.agentLogs : db.agentLogs.filter(log => log.userId === user.id);
+}
+function stats(user) {
+  const logs = visibleLogs(user);
   const today0 = new Date(); today0.setHours(0, 0, 0, 0);
   const today = logs.filter((l) => l.createdAt >= today0.getTime());
   const ok = today.filter((l) => l.status === "ok");
@@ -965,17 +953,16 @@ function stats() {
 /* 清空执行日志（含统计来源），仅管理员调用 */
 function clearLogs() {
   db.agentLogs = [];
-  DB.persist();
   return { ok: true, cleared: true };
 }
 
 /* 重置用户会话（清空对话时调用，避免残留的多轮追问状态） */
 function clearSession(userId, sessionId) {
-  const key = sessionId || String(userId);
+  const key = JSON.stringify([userId, sessionId || ""]);
   sessions.delete(key);
   return { ok: true, cleared: true };
 }
 
 module.exports = { TOOLS, findTool, SKILLS, findSkill, runSkill, startScheduler, cronMatch, chatReply, FAQ,
   INTENT_DEFS, recognizeIntent, intentChat, llmChat, getSession, getControls, setControls, auditReport, stats, runsToday,
-  clearLogs, clearSession };
+  clearLogs, clearSession, visibleLogs };

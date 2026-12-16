@@ -1,12 +1,22 @@
 # 灵犀工作台 · Dockerfile
-# 零依赖 Node.js 应用，单容器即可运行
-FROM node:20-alpine
+# Node.js 应用，通过 Compose 网络连接 PostgreSQL
+FROM node:24-alpine
 WORKDIR /app
 
-# 数据卷挂载点（db.json / 上传文件 / secret）
-VOLUME ["/app/server/data"]
+ENV HOST=0.0.0.0 PUBLIC_DIR=/app/public
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
+COPY LICENSE ./
+COPY index.html ./public/
+COPY css/*.css ./public/css/
+COPY js/*.js ./public/js/
+COPY server/agent.js server/db.js server/mail.js server/server.js \
+     server/storage.js server/workflow.js server/schema.sql ./server/
 
-COPY . .
+RUN test ! -e server/data && test ! -e .env && test ! -e .git \
+    && mkdir -p /app/server/data && chown node:node /app/server/data
+VOLUME ["/app/server/data"]
+USER node
 
 EXPOSE 3000
 CMD ["node", "server/server.js"]

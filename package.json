@@ -1,0 +1,17 @@
+{
+  "name": "lingxi-workbench",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=22.9"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server/server.js",
+    "test:image": "docker run --rm -i --network none --entrypoint node lingxi-workbench-lingxi:latest - < test/image.js",
+    "test": "node _apicheck.js && node --env-file-if-exists=.env test/run.js"
+  },
+  "dependencies": {
+    "nodemailer": "^10.6.7",
+    "pg": "^8.23.1"
+  }
+}

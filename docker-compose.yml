@@ -1,15 +1,35 @@
-# 灵犀工作台 · docker-compose 一键部署
-# 使用：docker compose up -d  →  http://localhost:3000
-# 数据持久化在 ./data 目录（db.json + 上传文件）
 services:
-  lingxi:
-    build: .
-    container_name: lingxi-workbench
+  postgres:
+    image: postgres:17-alpine
     restart: unless-stopped
-    ports:
-      - "3000:3000"
-    volumes:
-      - ./data:/app/server/data
     environment:
-      - PORT=3000
-      - TZ=Asia/Shanghai
+      POSTGRES_USER: lingxi
+      POSTGRES_DB: lingxi
+      POSTGRES_PASSWORD: ${PGPASSWORD:?请先在 .env 中设置 PGPASSWORD}
+    ports:
+      - "127.0.0.1:${PGPORT:-55439}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lingxi -d lingxi"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  lingxi:
+    profiles: [container]
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGPASSWORD: ${PGPASSWORD}
+    volumes:
+      - ./server/data:/app/server/data
+volumes:
+  postgres-data:

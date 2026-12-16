@@ -1,7 +1,7 @@
 /* ============================================================
-   灵犀工作台 · 服务端入口（零依赖 node:http）
+   灵犀工作台 · 服务端入口（node:http）
    提供：REST API（多用户 + 权限）+ 静态文件托管 + 文件上传下载
-   启动：node server.js  →  http://localhost:3000
+   启动：npm start  →  http://127.0.0.1:3000
    ============================================================ */
 "use strict";
 const http = require("http");
@@ -12,13 +12,27 @@ const Agent = require("./agent");
 const Mail = require("./mail");
 
 const PORT = process.env.PORT || 3000;
-const ROOT = path.join(__dirname, "..");
-const FILE_DIR = path.join(__dirname, "data", "files");
+const HOST = process.env.HOST || "127.0.0.1";
+const ROOT = process.env.PUBLIC_DIR || path.join(__dirname, "..");
+const FILE_DIR = path.join(DB.dataDir, "files");
 
-const db = DB.load();
+const db = DB.db;
+const Workflow = require("./workflow");
+const { check, notify } = Workflow;
+const directoryEntry = u => ({ id: u.id, displayName: u.displayName });
+const taskFor = (user, id) => {
+  const task = db.tasks.find(t => t.id === id);
+  check(DB.canReadTask(user, task), "任务不存在或无权访问", 403);
+  return task;
+};
 
 /* ================= 基础工具 ================= */
 function json(res, code, data) {
+  if (res.buffered) {
+    if (code >= 400) throw Object.assign(new Error(data.error), { status: code });
+    res.result = data;
+    return;
+  }
   res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(data));
 }
@@ -50,22 +64,19 @@ function auth(req, res) {
   const payload = token ? DB.verifyToken(token) : null;
   if (!payload || !payload.uid) { fail(res, 401, "未登录或登录已过期"); return null; }
   const user = DB.findUser(payload.uid);
-  if (!user) { fail(res, 401, "用户不存在"); return null; }
+  if (!user || (payload.version || 0) !== (user.sessionVersion || 0) || user.revoked?.[payload.jti]) {
+    fail(res, 401, "登录已失效"); return null;
+  }
+  req.session = payload;
   return user;
 }
 
-function notify(userId, title, desc, link) {
-  db.notifications.push({ id: DB.uid("n_"), userId, title, desc, link: link || "", read: false, createdAt: DB.now() });
-  // 若配置了 SMTP 且用户有邮箱，异步发送邮件（失败静默）
-  const cfg = db.mailConfig;
-  const u = DB.findUser(userId);
-  if (cfg && cfg.enabled && u && u.email) {
-    Mail.sendMail(cfg, u.email, "【灵犀工作台】" + title, desc + (link ? "\n\n打开链接查看：" + link : "")).catch((e) => console.error("[mail]", e.message));
-  }
-}
-
 function delCascade(projectId) {
-  ["tasks", "timeLogs", "comments", "files", "ideas", "milestones", "events", "canvas", "retros"].forEach((c) => {
+  const ids = new Set(db.tasks.filter(t => t.projectId === projectId).map(t => t.id));
+  db.timeLogs = db.timeLogs.filter(log => !ids.has(log.taskId));
+  db.comments = db.comments.filter(c => !ids.has(c.taskId));
+  for (const file of db.files.filter(f => f.projectId === projectId)) removeFile(file.id);
+  ["tasks", "clients", "files", "ideas", "milestones", "events", "canvas", "retros"].forEach((c) => {
     db[c] = db[c].filter((x) => x.projectId !== projectId);
   });
   db.projectMembers = db.projectMembers.filter((m) => m.projectId !== projectId);
@@ -81,31 +92,46 @@ function on(method, pattern, handler) {
 }
 
 /* ---------- 认证 ---------- */
-on("POST", "/api/auth/register", async (req, res, body) => {
+async function createAccount(body) {
   const { username, password, displayName } = body || {};
   const un = String(username || "").trim().toLowerCase();
-  if (!un || !password) return fail(res, 400, "用户名和密码必填");
-  if (un.length < 2 || password.length < 4) return fail(res, 400, "用户名至少 2 位，密码至少 4 位");
-  if (DB.findUserByName(un)) return fail(res, 409, "用户名已存在");
+  check(un.length >= 2 && un.length <= 64 && typeof password === "string" && password.length >= 8 && password.length <= 256, "用户名 2–64 位，密码 8–256 位");
+  check(!DB.findUserByName(un), "用户名已存在", 409);
   const salt = DB.makeSalt();
   const user = {
     id: DB.uid("u_"), username: un,
-    passwordHash: DB.hashPassword(password, salt), salt,
-    displayName: (displayName || un).trim().slice(0, 24),
+    passwordHash: await DB.hashPassword(password, salt), salt,
+    displayName: String(displayName || un).trim().slice(0, 24) || un.slice(0, 24),
     role: db.users.length === 0 ? "owner" : "member", // 首个注册者成为管理员
     createdAt: DB.now(),
   };
   db.users.push(user);
-  DB.persist();
-  ok(res, { token: DB.signToken({ uid: user.id }), user: publicUser(user) });
+  return user;
+}
+
+on("POST", "/api/auth/register", async (req, res, body) => {
+  const user = await createAccount(body);
+  ok(res, { token: DB.signToken({ uid: user.id, version: user.sessionVersion || 0 }), user: publicUser(user) });
 });
 
 on("POST", "/api/auth/login", async (req, res, body) => {
   const { username, password } = body || {};
   const user = DB.findUserByName(String(username || ""));
-  if (!user || user.passwordHash !== DB.hashPassword(String(password || ""), user.salt))
+  if (!user || !(await DB.verifyPassword(user, String(password || ""))))
     return fail(res, 401, "用户名或密码错误");
-  ok(res, { token: DB.signToken({ uid: user.id }), user: publicUser(user) });
+  ok(res, { token: DB.signToken({ uid: user.id, version: user.sessionVersion || 0 }), user: publicUser(user) });
+});
+
+on("POST", "/api/auth/logout", (req, res, body, user) => {
+  const { jti, exp } = req.session;
+  if (jti) {
+    user.revoked = Object.fromEntries(Object.entries(user.revoked || {}).filter(([, until]) => until > DB.now()));
+    user.revoked[jti] = exp;
+  } else {
+    // Tokens issued before per-session IDs cannot be distinguished.
+    user.sessionVersion = (user.sessionVersion || 0) + 1;
+  }
+  ok(res, { ok: true });
 });
 
 on("GET", "/api/me", (req, res, _b, user) => ok(res, publicUser(user)));
@@ -113,8 +139,8 @@ on("GET", "/api/me", (req, res, _b, user) => ok(res, publicUser(user)));
 /* 更新个人资料 */
 on("POST", "/api/profile", async (req, res, body, user) => {
   if (body.displayName !== undefined) user.displayName = String(body.displayName).trim().slice(0, 24) || user.displayName;
+  if (body.email) check(/^[^\s<>@,;]+@[^\s<>@,;]+$/.test(body.email), "邮箱格式错误");
   if (body.email !== undefined) user.email = String(body.email).trim().slice(0, 120);
-  DB.persist();
   ok(res, publicUser(user));
 });
 
@@ -126,27 +152,34 @@ on("POST", "/api/import", async (req, res, body, user) => {
   pick(d.goals).forEach((g) => { if (g && g.title) { db.goals.push({ id: DB.uid("g_"), title: String(g.title).slice(0, 120), desc: String(g.desc || ""), color: g.color || "#4f6bff", dueDate: g.dueDate || "", krs: g.krs || [], userId: user.id, createdAt: DB.now(), updatedAt: DB.now() }); count++; } });
   pick(d.notes).forEach((n) => { if (n && n.title) { db.notes.push({ id: DB.uid("n_"), title: String(n.title).slice(0, 120), category: n.category || "随笔", content: String(n.content || ""), pinned: !!n.pinned, userId: user.id, createdAt: DB.now(), updatedAt: DB.now() }); count++; } });
   pick(d.clients).forEach((c) => { if (c && c.title) { db.clients.push({ id: DB.uid("c_"), title: String(c.title).slice(0, 120), org: String(c.org || ""), projectId: null, email: String(c.email || ""), phone: String(c.phone || ""), desc: String(c.desc || ""), userId: user.id, createdAt: DB.now() }); count++; } });
-  pick(d.tasks).forEach((t) => { if (t && t.title && !t.projectId) { db.tasks.push({ id: DB.uid("t_"), title: String(t.title).slice(0, 200), desc: String(t.desc || ""), projectId: null, colId: (t.colId && db.columns.find((x) => x.id === t.colId)) ? t.colId : db.columns[0].id, priority: t.priority || "mid", dueDate: t.dueDate || "", startDate: t.startDate || "", tags: t.tags || [], subtasks: t.subtasks || [], assigneeId: null, createdAt: DB.now(), completedAt: t.completedAt || null, order: db.tasks.length }); count++; } });
+  for (const t of pick(d.tasks)) {
+    if (!t?.title || t.projectId) continue;
+    Workflow.saveTask(user, { ...t, projectId: null, assigneeId: user.id, collaboratorIds: [], ccIds: [], dependencies: [], milestoneId: null });
+    count++;
+  }
   pick(d.timeLogs).forEach((l) => { if (l && l.minutes) { db.timeLogs.push({ id: DB.uid("l_"), taskId: null, minutes: Math.round(l.minutes), date: l.date || DB.dayStr(), note: String(l.note || "").slice(0, 200), userId: user.id, createdAt: DB.now() }); count++; } });
   pick(d.events).forEach((e) => { if (e && e.title && e.date) { db.events.push({ id: DB.uid("e_"), projectId: null, title: String(e.title).slice(0, 120), date: e.date, desc: String(e.desc || ""), userId: user.id, createdAt: DB.now() }); count++; } });
-  DB.persist();
   ok(res, { ok: true, count });
 });
 
 /* ---------- 引导数据（一次拉取可见数据） ---------- */
+function projectsFor(user) {
+  const roles = new Map(db.projectMembers.filter(m => m.userId === user.id).map(m => [m.projectId, m.role]));
+  return db.projects.filter(p => roles.has(p.id)).map(p => ({ ...p, myRole: roles.get(p.id) }));
+}
+
 on("GET", "/api/bootstrap", (req, res, _b, user) => {
-  const pids = new Set(DB.visibleProjectIds(user));
-  const projects = db.projects.filter((p) => pids.has(p.id)).map((p) => {
-    const m = db.projectMembers.find((x) => x.projectId === p.id && x.userId === user.id);
-    return Object.assign({}, p, { myRole: m ? m.role : "owner" });
-  });
-  const members = db.projectMembers.filter((m) => pids.has(m.projectId)).map((m) =>
-    Object.assign({}, m, { user: (() => { const u = DB.findUser(m.userId); return u ? publicUser(u) : null; })() }));
+  const projects = projectsFor(user);
+  const pids = new Set(projects.map(p => p.id));
+  const directory = new Map(db.users.map(u => [u.id, directoryEntry(u)]));
+  const members = db.projectMembers.filter(m => pids.has(m.projectId)).map(m =>
+    ({ ...m, user: directory.get(m.userId) || null }));
   ok(res, {
     user: publicUser(user),
+    allUsers: [...directory.values()],
     columns: db.columns,
     projects,
-    tasks: DB.visibleTasks(user),
+    tasks: DB.visibleTasks(user).map(t => Workflow.present(user, t)),
     timeLogs: DB.visibleItems(user, "timeLogs"),
     goals: DB.visibleItems(user, "goals"),
     notes: DB.visibleItems(user, "notes"),
@@ -155,46 +188,26 @@ on("GET", "/api/bootstrap", (req, res, _b, user) => {
     canvas: DB.visibleItems(user, "canvas"),
     milestones: DB.visibleItems(user, "milestones"),
     events: DB.visibleItems(user, "events"),
-    comments: DB.visibleItems(user, "comments"),
+    comments: DB.visibleItems(user, "comments").map(c => ({ ...c, user: directory.get(c.userId) || {} })),
     files: DB.visibleItems(user, "files").map((f) => ({ id: f.id, projectId: f.projectId, name: f.name, size: f.size, mime: f.mime, uploadedBy: f.uploadedBy, createdAt: f.createdAt })),
     retros: DB.visibleItems(user, "retros"),
     mailEnabled: !!(db.mailConfig && db.mailConfig.enabled),
-    notifications: db.notifications.filter((n) => n.userId === user.id).sort((a, b) => b.createdAt - a.createdAt).slice(0, 50),
+    notifications: db.notifications.filter(n => n.userId === user.id).slice(-50).reverse(),
     members,
     isAdmin: user.role === "owner",
   });
 });
 
 /* ---------- 项目 ---------- */
-on("GET", "/api/projects", (req, res, _b, user) => {
-  const pids = new Set(DB.visibleProjectIds(user));
-  const list = db.projects.filter((p) => pids.has(p.id)).map((p) => {
-    const m = db.projectMembers.find((x) => x.projectId === p.id && x.userId === user.id);
-    return Object.assign({}, p, { myRole: m ? m.role : "owner" });
-  });
-  ok(res, list);
-});
+on("GET", "/api/projects", (req, res, _b, user) => ok(res, projectsFor(user)));
 
 on("POST", "/api/projects", async (req, res, body, user) => {
-  const { name, desc, color } = body || {};
-  if (!name || !String(name).trim()) return fail(res, 400, "项目名称必填");
-  const p = { id: DB.uid("p_"), name: String(name).trim().slice(0, 60), desc: String(desc || ""), color: color || "#4f6bff", status: "active", ownerId: user.id, createdAt: DB.now() };
-  db.projects.push(p);
-  db.projectMembers.push({ projectId: p.id, userId: user.id, role: "owner" });
-  DB.persist();
-  ok(res, Object.assign({}, p, { myRole: "owner" }));
+  ok(res, Workflow.saveProject(user, body));
 });
-
-on("PUT", "/api/projects/:id", async (req, res, body, user, m) => {
-  const p = db.projects.find((x) => x.id === m[0]);
-  if (!p) return fail(res, 404, "项目不存在");
-  if (!DB.canWriteProject(user, p.id)) return fail(res, 403, "没有权限");
-  if (body.name !== undefined) p.name = String(body.name).trim().slice(0, 60) || p.name;
-  if (body.desc !== undefined) p.desc = String(body.desc);
-  if (body.color !== undefined) p.color = body.color;
-  if (body.status !== undefined) p.status = body.status;
-  DB.persist();
-  ok(res, p);
+on("PUT", "/api/projects/:id", (req, res, body, user, [id]) => {
+  const project = db.projects.find(p => p.id === id);
+  check(project, "项目不存在", 404);
+  ok(res, Workflow.saveProject(user, body, project));
 });
 
 on("DELETE", "/api/projects/:id", async (req, res, _b, user, m) => {
@@ -203,7 +216,6 @@ on("DELETE", "/api/projects/:id", async (req, res, _b, user, m) => {
   if (!DB.isProjectAdmin(user, p.id)) return fail(res, 403, "仅项目负责人可删除");
   db.projects = db.projects.filter((x) => x.id !== p.id);
   delCascade(p.id);
-  DB.persist();
   ok(res, { ok: true });
 });
 
@@ -214,7 +226,7 @@ on("GET", "/api/projects/:id/members", (req, res, _b, user, m) => {
   if (!DB.canReadProject(user, p.id)) return fail(res, 403, "无权访问");
   const list = db.projectMembers.filter((x) => x.projectId === p.id).map((x) => {
     const u = DB.findUser(x.userId);
-    return { projectId: x.projectId, userId: x.userId, role: x.role, user: u ? publicUser(u) : null };
+    return { projectId: x.projectId, userId: x.userId, role: x.role, user: u ? directoryEntry(u) : null };
   });
   ok(res, list);
 });
@@ -223,25 +235,23 @@ on("POST", "/api/projects/:id/members", async (req, res, body, user, m) => {
   const p = db.projects.find((x) => x.id === m[0]);
   if (!p) return fail(res, 404, "项目不存在");
   if (!DB.isProjectAdmin(user, p.id)) return fail(res, 403, "仅项目负责人可管理成员");
-  const { userId, role } = body || {};
-  const target = DB.findUser(userId);
-  if (!target) return fail(res, 404, "用户不存在");
-  const r = ["owner", "editor", "viewer"].includes(role) ? role : "editor";
-  const exist = db.projectMembers.find((x) => x.projectId === p.id && x.userId === userId);
-  if (exist) exist.role = r;
-  else db.projectMembers.push({ projectId: p.id, userId, role: r });
-  notify(userId, "新项目邀请", `${publicUser(user).displayName} 邀请你加入项目「${p.name}」（${r === "viewer" ? "只读" : r === "editor" ? "可编辑" : "负责人"}）`, `#/projects`);
-  DB.persist();
+  const { userId, role } = body;
+  check(["editor", "viewer", "owner"].includes(role), "角色无效");
+  const roster = Workflow.projectRoster(p.id);
+  const editors = roster.memberIds.filter(id => id !== userId);
+  const copies = roster.ccIds.filter(id => id !== userId);
+  if (role === "editor") editors.push(userId);
+  if (role === "viewer") copies.push(userId);
+  if (role === "owner") editors.push(p.ownerId);
+  Workflow.updateMembers(p, role === "owner" ? userId : p.ownerId, editors, copies);
   ok(res, { ok: true });
 });
-
-on("DELETE", "/api/projects/:id/members/:userId", async (req, res, _b, user, m) => {
-  const p = db.projects.find((x) => x.id === m[0]);
-  if (!p) return fail(res, 404, "项目不存在");
-  if (!DB.isProjectAdmin(user, p.id)) return fail(res, 403, "仅项目负责人可管理成员");
-  if (m[1] === user.id) return fail(res, 400, "不能移除自己");
-  db.projectMembers = db.projectMembers.filter((x) => !(x.projectId === p.id && x.userId === m[1]));
-  DB.persist();
+on("DELETE", "/api/projects/:id/members/:userId", (req, res, body, user, [id, member]) => {
+  const p = db.projects.find(x => x.id === id);
+  check(p && DB.isProjectAdmin(user, id), "仅项目负责人可管理成员", 403);
+  check(member !== p.ownerId, "请先转移项目负责人");
+  const roster = Workflow.projectRoster(id);
+  Workflow.updateMembers(p, p.ownerId, roster.memberIds.filter(x => x !== member), roster.ccIds.filter(x => x !== member));
   ok(res, { ok: true });
 });
 
@@ -251,7 +261,7 @@ on("POST", "/api/columns", async (req, res, body, user) => {
   if (user.role !== "owner") return fail(res, 403, "仅管理员可改列");
   if (!body.name) return fail(res, 400, "列名称必填");
   db.columns.push({ id: DB.uid("col_"), name: String(body.name).trim().slice(0, 12), color: body.color || "#4f6bff", order: db.columns.length });
-  DB.persist(); ok(res, db.columns);
+  ok(res, db.columns);
 });
 on("PUT", "/api/columns/:id", async (req, res, body, user, m) => {
   if (user.role !== "owner") return fail(res, 403, "仅管理员可改列");
@@ -260,15 +270,16 @@ on("PUT", "/api/columns/:id", async (req, res, body, user, m) => {
   if (body.name) c.name = String(body.name).trim().slice(0, 12);
   if (body.color) c.color = body.color;
   if (body.order !== undefined) c.order = +body.order;
-  DB.persist(); ok(res, db.columns);
+  ok(res, db.columns);
 });
 on("DELETE", "/api/columns/:id", async (req, res, _b, user, m) => {
   if (user.role !== "owner") return fail(res, 403, "仅管理员可改列");
+  check(!["col_doing", "col_done", "col_todo"].includes(m[0]), "系统状态不能删除");
   if (db.columns.length <= 1) return fail(res, 400, "至少保留一列");
   const target = db.columns[0].id;
   db.tasks.forEach((t) => { if (t.colId === m[0]) t.colId = target; });
   db.columns = db.columns.filter((x) => x.id !== m[0]).map((x, i) => Object.assign({}, x, { order: i }));
-  DB.persist(); ok(res, db.columns);
+  ok(res, db.columns);
 });
 
 /* ---------- 任务 ---------- */
@@ -277,62 +288,27 @@ on("GET", "/api/tasks", (req, res, _b, user) => {
   const url = new URL(req.url, "http://x");
   const pid = url.searchParams.get("projectId");
   if (pid) tasks = tasks.filter((t) => t.projectId === pid);
-  ok(res, tasks);
+  ok(res, tasks.map(t => Workflow.present(user, t)));
 });
 
-on("POST", "/api/tasks", async (req, res, body, user) => {
-  const { title, projectId } = body || {};
-  if (!title || !String(title).trim()) return fail(res, 400, "任务标题必填");
-  if (projectId && !DB.canWriteProject(user, projectId)) return fail(res, 403, "没有权限");
-  const t = Object.assign({
-    id: DB.uid("t_"), title: String(title).trim().slice(0, 200), desc: String(body.desc || ""),
-    projectId: projectId || null, colId: body.colId || db.columns[0].id,
-    priority: body.priority || "mid", dueDate: body.dueDate || "", startDate: body.startDate || "",
-    tags: body.tags || [], subtasks: body.subtasks || [], assigneeId: body.assigneeId || null,
-    dependencies: Array.isArray(body.dependencies) ? body.dependencies : [],
-    milestoneId: body.milestoneId || null,
-    createdAt: DB.now(), completedAt: null, order: db.tasks.length,
-  }, {});
-  db.tasks.push(t);
-  if (t.assigneeId && t.assigneeId !== user.id) {
-    const p = db.projects.find((x) => x.id === t.projectId);
-    notify(t.assigneeId, "新任务分配", `${publicUser(user).displayName} 给你分配了任务「${t.title}」${p ? `（${p.name}）` : ""}`, `#/tasks`);
-  }
-  DB.persist();
-  ok(res, t);
+on("POST", "/api/tasks", (req, res, body, user) => {
+  ok(res, Workflow.present(user, Workflow.saveTask(user, body)));
 });
-
-on("PUT", "/api/tasks/:id", async (req, res, body, user, m) => {
-  const t = db.tasks.find((x) => x.id === m[0]);
-  if (!t) return fail(res, 404, "任务不存在");
-  if (t.projectId && !DB.canWriteProject(user, t.projectId)) return fail(res, 403, "没有权限");
-  if (body.projectId && body.projectId !== t.projectId && !DB.canWriteProject(user, body.projectId)) return fail(res, 403, "没有权限");
-  ["title", "desc", "priority", "dueDate", "startDate", "tags", "subtasks", "assigneeId", "milestoneId"].forEach((k) => {
-    if (body[k] !== undefined) t[k] = body[k];
-  });
-  if (body.dependencies !== undefined) t.dependencies = Array.isArray(body.dependencies) ? body.dependencies : [];
-  if (body.colId !== undefined) t.colId = body.colId;
-  if (body.projectId !== undefined) t.projectId = body.projectId || null;
-  if (t.colId === "col_done") t.completedAt = t.completedAt || DB.now();
-  else t.completedAt = null;
-  if (body.assigneeId && body.assigneeId !== t.assigneeId && body.assigneeId !== user.id) {
-    const p = db.projects.find((x) => x.id === t.projectId);
-    notify(body.assigneeId, "任务分配变更", `「${t.title}」现在由你负责${p ? `（${p.name}）` : ""}`, `#/tasks`);
-    t.assigneeId = body.assigneeId;
-  }
-  DB.persist();
-  ok(res, t);
+on("PUT", "/api/tasks/:id", (req, res, body, user, [id]) => {
+  const task = Workflow.saveTask(user, body, taskFor(user, id));
+  ok(res, Workflow.present(user, task));
 });
-
-on("DELETE", "/api/tasks/:id", async (req, res, _b, user, m) => {
-  const t = db.tasks.find((x) => x.id === m[0]);
-  if (!t) return fail(res, 404, "任务不存在");
-  if (t.projectId && !DB.canWriteProject(user, t.projectId)) return fail(res, 403, "没有权限");
+on("POST", "/api/tasks/:id/transition", (req, res, body, user, [id]) => {
+  const task = Workflow.transition(user, taskFor(user, id), body);
+  ok(res, Workflow.present(user, task));
+});
+on("DELETE", "/api/tasks/:id", (req, res, body, user, [id]) => {
+  const t = taskFor(user, id);
+  check(Workflow.permissions(user, t).remove, "没有权限", 403);
   db.tasks = db.tasks.filter((x) => x.id !== t.id);
   db.tasks.forEach((x) => { if (x.dependencies && x.dependencies.includes(t.id)) x.dependencies = x.dependencies.filter((d) => d !== t.id); });
   db.timeLogs = db.timeLogs.filter((l) => l.taskId !== t.id);
   db.comments = db.comments.filter((c) => c.taskId !== t.id);
-  DB.persist();
   ok(res, { ok: true });
 });
 
@@ -344,10 +320,9 @@ on("POST", "/api/timeLogs", async (req, res, body, user) => {
   const taskId = body.taskId || null;
   const t = taskId ? db.tasks.find((x) => x.id === taskId) : null;
   if (taskId && !t) return fail(res, 404, "任务不存在");
-  if (t && t.projectId && !DB.canWriteProject(user, t.projectId)) return fail(res, 403, "没有权限");
+  if (t && !Workflow.permissions(user, t).comment) return fail(res, 403, "没有权限");
   const log = { id: DB.uid("l_"), taskId, minutes, date: body.date || DB.dayStr(), note: String(body.note || "").slice(0, 200), userId: user.id, createdAt: DB.now() };
   db.timeLogs.push(log);
-  DB.persist();
   ok(res, log);
 });
 on("DELETE", "/api/timeLogs/:id", async (req, res, _b, user, m) => {
@@ -355,12 +330,21 @@ on("DELETE", "/api/timeLogs/:id", async (req, res, _b, user, m) => {
   if (!l) return fail(res, 404, "记录不存在");
   if (l.userId !== user.id) {
     const t = l.taskId ? db.tasks.find((x) => x.id === l.taskId) : null;
-    if (!t || !DB.canWriteProject(user, t.projectId)) return fail(res, 403, "没有权限");
+    if (!t || !DB.isProjectAdmin(user, t.projectId)) return fail(res, 403, "没有权限");
   }
   db.timeLogs = db.timeLogs.filter((x) => x.id !== l.id);
-  DB.persist();
   ok(res, { ok: true });
 });
+
+function updateDetails(user, item, body) {
+  if (body.projectId !== undefined && (body.projectId || null) !== (item.projectId || null)) {
+    check(Object.hasOwn(item, "projectId") && item.userId === user.id, "只有创建者可以转移项目资源", 403);
+    if (body.projectId) check(DB.canWriteProject(user, body.projectId), "无权转移到目标项目", 403);
+  }
+  for (const [key, value] of Object.entries(body)) {
+    if (!["id", "userId", "createdAt", "votes"].includes(key)) item[key] = value;
+  }
+}
 
 /* ---------- 个人资源（目标/笔记） ---------- */
 ["goals", "notes"].forEach((col) => {
@@ -373,16 +357,14 @@ on("DELETE", "/api/timeLogs/:id", async (req, res, _b, user, m) => {
       krs: body.krs || [], userId: user.id, createdAt: DB.now(), updatedAt: DB.now(),
     }, col === "notes" ? { category: body.category || "随笔", content: String(body.content || ""), pinned: !!body.pinned } : {});
     db[col].push(item);
-    DB.persist();
     ok(res, item);
   });
   on("PUT", "/api/" + col + "/:id", async (req, res, body, user, m) => {
     const it = db[col].find((x) => x.id === m[0]);
     if (!it) return fail(res, 404, "不存在");
     if (it.userId !== user.id) return fail(res, 403, "没有权限");
-    Object.keys(body).forEach((k) => { if (k !== "id" && k !== "userId" && k !== "createdAt") it[k] = body[k]; });
+    updateDetails(user, it, body);
     it.updatedAt = DB.now();
-    DB.persist();
     ok(res, it);
   });
   on("DELETE", "/api/" + col + "/:id", async (req, res, _b, user, m) => {
@@ -390,42 +372,35 @@ on("DELETE", "/api/timeLogs/:id", async (req, res, _b, user, m) => {
     if (!it) return fail(res, 404, "不存在");
     if (it.userId !== user.id) return fail(res, 403, "没有权限");
     db[col] = db[col].filter((x) => x.id !== it.id);
-    DB.persist();
     ok(res, { ok: true });
   });
 });
 
 /* ---------- 项目内资源（客户/想法/画布/里程碑/日历事件） ---------- */
-function projectResource(col, uidPrefix, checkWrite) {
+function projectResource(col, uidPrefix) {
   on("GET", "/api/" + col, (req, res, _b, user) => ok(res, DB.visibleItems(user, col)));
   on("POST", "/api/" + col, async (req, res, body, user) => {
     if (body.projectId && !DB.canWriteProject(user, body.projectId)) return fail(res, 403, "没有权限");
     if (!body.title && col !== "canvas") return fail(res, 400, "标题必填");
-    const item = Object.assign({
-      id: DB.uid(uidPrefix), projectId: body.projectId || null, userId: user.id, createdAt: DB.now(),
-    }, body || {});
-    delete item.userId;
+    const item = { ...body, id: DB.uid(uidPrefix), projectId: body.projectId || null, userId: user.id, createdAt: DB.now() };
     db[col].push(item);
-    DB.persist();
     ok(res, item);
   });
   on("PUT", "/api/" + col + "/:id", async (req, res, body, user, m) => {
     const it = db[col].find((x) => x.id === m[0]);
     if (!it) return fail(res, 404, "不存在");
-    if (!DB.canWriteProject(user, it.projectId)) return fail(res, 403, "没有权限");
-    Object.keys(body).forEach((k) => { if (k !== "id" && k !== "createdAt") it[k] = body[k]; });
-    DB.persist();
+    if (!DB.canEditItem(user, it)) return fail(res, 403, "没有权限");
+    updateDetails(user, it, body);
     ok(res, it);
   });
   on("DELETE", "/api/" + col + "/:id", async (req, res, _b, user, m) => {
     const it = db[col].find((x) => x.id === m[0]);
     if (!it) return fail(res, 404, "不存在");
-    if (!DB.canWriteProject(user, it.projectId)) return fail(res, 403, "没有权限");
+    if (!DB.canEditItem(user, it)) return fail(res, 403, "没有权限");
     db[col] = db[col].filter((x) => x.id !== it.id);
     if (col === "milestones") {
       db.tasks.forEach((t) => { if (t.milestoneId === it.id) t.milestoneId = null; });
     }
-    DB.persist();
     ok(res, { ok: true });
   });
 }
@@ -440,9 +415,7 @@ on("POST", "/api/canvas", async (req, res, body, user) => {
   if (body.projectId && !DB.canWriteProject(user, body.projectId)) return fail(res, 403, "没有权限");
   const type = ["swot", "lean", "bmc", "value_prop", "customer_journey", "empathy", "lean_startup"].includes(body.type) ? body.type : "swot";
   const item = { id: DB.uid("cv_"), projectId: body.projectId || null, type, cells: body.cells || {}, userId: user.id, createdAt: DB.now() };
-  delete item.userId;
   db.canvas.push(item);
-  DB.persist();
   ok(res, item);
 });
 
@@ -450,17 +423,15 @@ on("POST", "/api/canvas", async (req, res, body, user) => {
 on("PUT", "/api/canvas/:id", async (req, res, body, user, m) => {
   const it = db.canvas.find((x) => x.id === m[0]);
   if (!it) return fail(res, 404, "不存在");
-  if (!DB.canWriteProject(user, it.projectId)) return fail(res, 403, "没有权限");
-  Object.keys(body).forEach((k) => { if (k !== "id" && k !== "createdAt") it[k] = body[k]; });
-  DB.persist();
+  if (!DB.canEditItem(user, it)) return fail(res, 403, "没有权限");
+  updateDetails(user, it, body);
   ok(res, it);
 });
 on("DELETE", "/api/canvas/:id", async (req, res, _b, user, m) => {
   const it = db.canvas.find((x) => x.id === m[0]);
   if (!it) return fail(res, 404, "不存在");
-  if (!DB.canWriteProject(user, it.projectId)) return fail(res, 403, "没有权限");
+  if (!DB.canEditItem(user, it)) return fail(res, 403, "没有权限");
   db.canvas = db.canvas.filter((x) => x.id !== it.id);
-  DB.persist();
   ok(res, { ok: true });
 });
 
@@ -468,12 +439,11 @@ on("DELETE", "/api/canvas/:id", async (req, res, _b, user, m) => {
 on("POST", "/api/ideas/:id/vote", async (req, res, _b, user, m) => {
   const it = db.ideas.find((x) => x.id === m[0]);
   if (!it) return fail(res, 404, "想法不存在");
-  if (!DB.canReadProject(user, it.projectId)) return fail(res, 403, "没有权限");
+  if (!DB.canEditItem(user, it)) return fail(res, 403, "没有权限");
   it.votes = it.votes || [];
   const i = it.votes.indexOf(user.id);
   if (i >= 0) it.votes.splice(i, 1);
   else it.votes.push(user.id);
-  DB.persist();
   ok(res, { votes: it.votes });
 });
 
@@ -481,40 +451,37 @@ on("POST", "/api/ideas/:id/vote", async (req, res, _b, user, m) => {
 on("GET", "/api/tasks/:id/comments", (req, res, _b, user, m) => {
   const t = db.tasks.find((x) => x.id === m[0]);
   if (!t) return fail(res, 404, "任务不存在");
-  if (!DB.canReadProject(user, t.projectId)) return fail(res, 403, "没有权限");
+  if (!DB.canReadTask(user, t)) return fail(res, 403, "没有权限");
   const list = db.comments.filter((c) => c.taskId === t.id).sort((a, b) => a.createdAt - b.createdAt).map((c) => {
     const u = DB.findUser(c.userId);
-    return Object.assign({}, c, { user: u ? publicUser(u) : null });
+    return Object.assign({}, c, { user: u ? directoryEntry(u) : null });
   });
   ok(res, list);
 });
 on("POST", "/api/tasks/:id/comments", async (req, res, body, user, m) => {
   const t = db.tasks.find((x) => x.id === m[0]);
   if (!t) return fail(res, 404, "任务不存在");
-  if (!DB.canWriteProject(user, t.projectId)) return fail(res, 403, "没有权限");
+  if (!Workflow.permissions(user, t).comment) return fail(res, 403, "没有权限");
   const content = String(body.content || "").trim();
   if (!content) return fail(res, 400, "评论内容不能为空");
   const c = { id: DB.uid("cm_"), taskId: t.id, projectId: t.projectId, userId: user.id, content: content.slice(0, 2000), createdAt: DB.now() };
   db.comments.push(c);
-  // 通知：项目其他成员
-  const me = publicUser(user);
-  db.projectMembers.forEach((mm) => {
-    if (mm.projectId === t.projectId && mm.userId !== user.id) {
-      notify(mm.userId, "新评论", `${me.displayName} 评论了任务「${t.title}」`, `#/tasks`);
-    }
-  });
+  Workflow.announce(t, user, "新评论", c.content);
   const u = DB.findUser(c.userId);
-  DB.persist();
-  ok(res, Object.assign({}, c, { user: u ? publicUser(u) : null }));
+  ok(res, Object.assign({}, c, { user: u ? directoryEntry(u) : null }));
 });
 on("DELETE", "/api/comments/:id", async (req, res, _b, user, m) => {
   const c = db.comments.find((x) => x.id === m[0]);
   if (!c) return fail(res, 404, "评论不存在");
+  check(Workflow.permissions(user, taskFor(user, c.taskId)).comment, "没有权限", 403);
   if (c.userId !== user.id && !DB.isProjectAdmin(user, c.projectId)) return fail(res, 403, "没有权限");
   db.comments = db.comments.filter((x) => x.id !== c.id);
-  DB.persist();
   ok(res, { ok: true });
 });
+
+function removeFile(id) {
+  DB.afterCommit(() => fs.promises.rm(path.join(FILE_DIR, id + ".bin"), { force: true }));
+}
 
 /* ---------- 文件 ---------- */
 on("GET", "/api/files", (req, res, _b, user) => {
@@ -526,48 +493,50 @@ on("POST", "/api/files", async (req, res, body, user) => {
   if (projectId && !DB.canWriteProject(user, projectId)) return fail(res, 403, "没有权限");
   const buf = Buffer.from(String(data), "base64");
   if (buf.length > 50 * 1024 * 1024) return fail(res, 400, "文件超过 50MB 上限");
-  if (!fs.existsSync(FILE_DIR)) fs.mkdirSync(FILE_DIR, { recursive: true });
+  await fs.promises.mkdir(FILE_DIR, { recursive: true, mode: 0o700 });
   const id = DB.uid("f_");
-  fs.writeFileSync(path.join(FILE_DIR, id + ".bin"), buf);
-  const f = { id, projectId: projectId || null, name: String(name).slice(0, 160), size: buf.length, mime: mime || "application/octet-stream", uploadedBy: user.id, createdAt: DB.now() };
+  await fs.promises.writeFile(path.join(FILE_DIR, id + ".bin"), buf, { flag: "wx", mode: 0o600 });
+  DB.onRollback(() => fs.promises.rm(path.join(FILE_DIR, id + ".bin"), { force: true }));
+  const f = { id, userId: user.id, projectId: projectId || null, name: String(name).slice(0, 160), size: buf.length, mime: mime || "application/octet-stream", uploadedBy: user.id, createdAt: DB.now() };
   db.files.push(f);
-  DB.persist();
   ok(res, { id: f.id, projectId: f.projectId, name: f.name, size: f.size, mime: f.mime, uploadedBy: f.uploadedBy, createdAt: f.createdAt });
 });
 on("DELETE", "/api/files/:id", async (req, res, _b, user, m) => {
   const f = db.files.find((x) => x.id === m[0]);
   if (!f) return fail(res, 404, "文件不存在");
-  if (!DB.canWriteProject(user, f.projectId)) return fail(res, 403, "没有权限");
+  if (!DB.canEditItem(user, f)) return fail(res, 403, "没有权限");
   db.files = db.files.filter((x) => x.id !== f.id);
-  try { fs.unlinkSync(path.join(FILE_DIR, f.id + ".bin")); } catch (e) {}
-  DB.persist();
+  removeFile(f.id);
   ok(res, { ok: true });
 });
 on("GET", "/api/files/:id/download", (req, res, _b, user, m) => {
   const f = db.files.find((x) => x.id === m[0]);
   if (!f) return fail(res, 404, "文件不存在");
-  if (!DB.canReadProject(user, f.projectId)) return fail(res, 403, "没有权限");
+  if (!DB.canReadItem(user, f)) return fail(res, 403, "没有权限");
   const fp = path.join(FILE_DIR, f.id + ".bin");
   if (!fs.existsSync(fp)) return fail(res, 404, "文件已丢失");
   res.writeHead(200, {
-    "Content-Type": f.mime || "application/octet-stream",
+    "Content-Type": "application/octet-stream",
     "Content-Disposition": `attachment; filename="${encodeURIComponent(f.name)}"`,
   });
-  fs.createReadStream(fp).pipe(res);
+  fs.createReadStream(fp).on("error", () => res.destroy()).pipe(res);
 });
 
 /* ---------- 通知 ---------- */
-on("GET", "/api/notifications", (req, res, _b, user) =>
-  ok(res, db.notifications.filter((n) => n.userId === user.id).sort((a, b) => b.createdAt - a.createdAt).slice(0, 100)));
+on("GET", "/api/notifications", (req, res, _b, user) => {
+  if (new URL(req.url, "http://localhost").searchParams.has("latest")) {
+    const last = db.notifications.findLast(n => n.userId === user.id);
+    return ok(res, last ? [{ id: last.id }] : []);
+  }
+  ok(res, db.notifications.filter(n => n.userId === user.id).slice(-100).reverse());
+});
 on("POST", "/api/notifications/:id/read", async (req, res, _b, user, m) => {
   const n = db.notifications.find((x) => x.id === m[0] && x.userId === user.id);
   if (n) n.read = true;
-  DB.persist();
   ok(res, { ok: true });
 });
 on("POST", "/api/notifications/read-all", async (req, res, _b, user) => {
   db.notifications.forEach((n) => { if (n.userId === user.id) n.read = true; });
-  DB.persist();
   ok(res, { ok: true });
 });
 
@@ -575,11 +544,11 @@ on("POST", "/api/notifications/read-all", async (req, res, _b, user) => {
 const agentCfg = () => db.agentConfig || (db.agentConfig = { llm: null });
 
 on("GET", "/api/agent/bootstrap", (req, res, _b, user) => {
-  const cfg = agentCfg();
+  const cfg = db.agentConfig || {};
   ok(res, {
     skills: Object.keys(Agent.SKILLS).map((k) => ({ name: k, label: Agent.SKILLS[k].label, icon: Agent.SKILLS[k].icon, desc: Agent.SKILLS[k].desc, params: Agent.SKILLS[k].params })),
-    rules: (db.agentRules || []).map((r) => Object.assign({}, r)),
-    logs: (db.agentLogs || []).slice().reverse().slice(0, 50),
+    rules: user.role === "owner" ? db.agentRules : [],
+    logs: Agent.visibleLogs(user).slice().reverse().slice(0, 50),
     projects: db.projects.filter((p) => DB.canReadProject(user, p.id)).map((p) => ({ id: p.id, name: p.name })),
     llm: cfg.llm ? { provider: cfg.llm.provider, baseUrl: cfg.llm.baseUrl, model: cfg.llm.model, enabled: !!cfg.llm.enabled, hasKey: !!(cfg.llm.apiKey) } : { enabled: false, hasKey: false },
     isOwner: user.role === "owner",
@@ -592,7 +561,7 @@ on("POST", "/api/agent/run", async (req, res, body, user) => {
   try {
     const result = Agent.runSkill(user, skill, params || {});
     ok(res, Object.assign({ ok: true }, result));
-  } catch (e) { fail(res, 400, e.message); }
+  } catch (e) { fail(res, e.status || 400, e.message); }
 });
 
 /* 执行技能给出的建议动作（复用工具注册表，权限内建校验） */
@@ -604,12 +573,12 @@ on("POST", "/api/agent/action", async (req, res, body, user) => {
     const result = t.run({ user, notify }, args || {});
     if (result && result.ok === false) return fail(res, 403, result.error || "执行失败");
     ok(res, Object.assign({ ok: true }, result));
-  } catch (e) { fail(res, 400, e.message); }
+  } catch (e) { fail(res, e.status || 400, e.message); }
 });
 
 on("POST", "/api/agent/chat", async (req, res, body, user) => {
   const text = String((body || {}).text || "").trim();
-  if (!text) return fail(res, 400, "请输入内容");
+  check(text && text.length <= 16000, "请输入 1 至 16000 字的内容");
   const sessionId = String((body || {}).sessionId || "").slice(0, 64);
   const requestId = String((body || {}).requestId || "").slice(0, 64);
   const cfg = (db.agentConfig && db.agentConfig.llm) || {};
@@ -619,10 +588,14 @@ on("POST", "/api/agent/chat", async (req, res, body, user) => {
       if (llmRes) return ok(res, llmRes);
     } catch (e) { /* 降级到确定性引擎 */ }
   }
-  ok(res, Agent.intentChat(user, sessionId, text, requestId));
+  const answer = await DB.write(() => {
+    const actor = auth(req, { buffered: true });
+    return Agent.intentChat(actor, sessionId, text, requestId);
+  });
+  ok(res, answer);
 });
 
-on("GET", "/api/agent/rules", (req, res, _b, user) => ok(res, db.agentRules || []));
+on("GET", "/api/agent/rules", (req, res, _b, user) => ok(res, user.role === "owner" ? db.agentRules : []));
 on("POST", "/api/agent/rules", async (req, res, body, user) => {
   if (user.role !== "owner") return fail(res, 403, "仅管理员可配置自动化");
   const { name, cron, skill, params, enabled } = body || {};
@@ -631,7 +604,6 @@ on("POST", "/api/agent/rules", async (req, res, body, user) => {
   const rule = { id: DB.uid("r_"), name: String(name).trim().slice(0, 40), triggerType: "cron", cron: cron || "0 9 * * *", skill, params: params || {}, enabled: enabled !== false, lastRun: 0, lastStatus: "", lastMessage: "", createdAt: DB.now() };
   db.agentRules = db.agentRules || [];
   db.agentRules.push(rule);
-  DB.persist();
   ok(res, rule);
 });
 on("PUT", "/api/agent/rules/:id", async (req, res, body, user, m) => {
@@ -640,17 +612,15 @@ on("PUT", "/api/agent/rules/:id", async (req, res, body, user, m) => {
   if (!r) return fail(res, 404, "规则不存在");
   ["name", "cron", "skill", "params"].forEach((k) => { if (body[k] !== undefined) r[k] = body[k]; });
   if (body.enabled !== undefined) r.enabled = !!body.enabled;
-  DB.persist();
   ok(res, r);
 });
 on("DELETE", "/api/agent/rules/:id", async (req, res, _b, user, m) => {
   if (user.role !== "owner") return fail(res, 403, "仅管理员可配置自动化");
   db.agentRules = (db.agentRules || []).filter((x) => x.id !== m[0]);
-  DB.persist();
   ok(res, { ok: true });
 });
 
-on("GET", "/api/agent/logs", (req, res, _b, user) => ok(res, (db.agentLogs || []).slice().reverse().slice(0, 100)));
+on("GET", "/api/agent/logs", (req, res, _b, user) => ok(res, Agent.visibleLogs(user).slice().reverse().slice(0, 100)));
 /* 清空执行日志（仅管理员；执行统计随日志归零） */
 on("DELETE", "/api/agent/logs", async (req, res, _b, user) => {
   if (user.role !== "owner") return fail(res, 403, "仅管理员可清空日志");
@@ -660,7 +630,7 @@ on("DELETE", "/api/agent/logs", async (req, res, _b, user) => {
 on("POST", "/api/agent/session/clear", async (req, res, body, user) => {
   ok(res, Agent.clearSession(user.id, (body || {}).sessionId));
 });
-on("GET", "/api/agent/stats", (req, res, _b, user) => ok(res, Agent.stats()));
+on("GET", "/api/agent/stats", (req, res, _b, user) => ok(res, Agent.stats(user)));
 on("GET", "/api/agent/audit", (req, res, _b, user) => ok(res, Agent.auditReport()));
 on("POST", "/api/agent/controls", async (req, res, body, user) => {
   if (user.role !== "owner") return fail(res, 403, "仅管理员可配置");
@@ -671,6 +641,7 @@ on("POST", "/api/agent/config", async (req, res, body, user) => {
   const cfg = agentCfg();
   const llm = body && body.llm;
   if (llm) {
+    if (llm.baseUrl) check(/^https:\/\//i.test(llm.baseUrl), "模型服务需要 HTTPS 地址");
     cfg.llm = {
       provider: llm.provider || cfg.llm?.provider || "deepseek",
       baseUrl: llm.baseUrl || cfg.llm?.baseUrl || "",
@@ -679,7 +650,6 @@ on("POST", "/api/agent/config", async (req, res, body, user) => {
       enabled: !!llm.enabled,
     };
   }
-  DB.persist();
   ok(res, { enabled: !!(cfg.llm && cfg.llm.enabled), hasKey: !!(cfg.llm && cfg.llm.apiKey) });
 });
 
@@ -706,7 +676,7 @@ function parseCSV(text) {
   if (row.some((x) => String(x).trim() !== "")) rows.push(row);
   return rows;
 }
-const csvEsc = (v) => { const s = String(v == null ? "" : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+const csvEsc = (v) => { const s = String(v ?? "").replace(/^\s*[=+@-]/, "'$&"); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 
 on("POST", "/api/import-csv", async (req, res, body, user) => {
   const { csv, projectId } = body || {};
@@ -744,19 +714,18 @@ on("POST", "/api/import-csv", async (req, res, body, user) => {
         const ms = db.milestones.find((x) => x.projectId === projectId && x.title === msName);
         if (ms) t.milestoneId = ms.id;
       }
-      t.id = DB.uid("t_");
-      db.tasks.push(t);
+      if (projectId) t.colId = "col_doing";
+      Workflow.saveTask(user, t);
       created.push(t.title);
     } catch (e) { errors.push(`第 ${ri + 2} 行：${e.message}`); }
   });
-  DB.persist();
   ok(res, { created: created.length, errors });
 });
 
 on("GET", "/api/tasks/export.csv", (req, res, _b, user) => {
   const tasks = DB.visibleTasks(user);
   const lines = ["标题,描述,优先级,截止日期,开始日期,状态,负责人,标签,里程碑"];
-  const colName = (id) => { const c = db.columns.find((x) => x.id === id); return c ? c.name : id; };
+  const colName = (id) => { if (id === "col_review") return "待验收"; const c = db.columns.find((x) => x.id === id); return c ? c.name : id; };
   const priName = { high: "高", mid: "中", low: "低" };
   tasks.forEach((t) => {
     const assignee = t.assigneeId ? (DB.findUser(t.assigneeId) || {}).displayName || "" : "";
@@ -771,10 +740,28 @@ on("GET", "/api/tasks/export.csv", (req, res, _b, user) => {
 on("GET", "/api/reports", (req, res, _b, user) => {
   const pids = new Set(DB.visibleProjectIds(user));
   const tasks = DB.visibleTasks(user);
-  const logs = db.timeLogs.filter((l) => l.userId === user.id || (l.taskId && tasks.some((t) => t.id === l.taskId)));
-  const projects = db.projects.filter((p) => pids.has(p.id));
-  const doneCol = "col_done";
+  const byTask = new Map(tasks.map(t => [t.id, t]));
+  const logs = db.timeLogs.filter(l => l.userId === user.id || byTask.has(l.taskId));
+  const byProject = new Map();
+  const byUser = new Map();
+  const byDay = new Map();
+  const taskCounts = new Map();
   const today = DB.dayStr();
+  for (const task of tasks) {
+    const counts = taskCounts.get(task.projectId) || { tasks: 0, done: 0, overdue: 0 };
+    counts.tasks++;
+    if (task.colId === "col_done") counts.done++;
+    if (task.dueDate && task.dueDate < today && Workflow.isActive(task)) counts.overdue++;
+    taskCounts.set(task.projectId, counts);
+  }
+  for (const log of logs) {
+    byDay.set(log.date, (byDay.get(log.date) || 0) + log.minutes);
+    const project = byTask.get(log.taskId)?.projectId;
+    if (project !== undefined) byProject.set(project, (byProject.get(project) || 0) + log.minutes);
+    byUser.set(log.userId, (byUser.get(log.userId) || 0) + log.minutes);
+  }
+  const projects = db.projects.filter((p) => pids.has(p.id));
+
 
   // 最近 30 天工时
   const timeByDay = [];
@@ -782,33 +769,31 @@ on("GET", "/api/reports", (req, res, _b, user) => {
     const d = new Date(); d.setDate(d.getDate() - i);
     const p = (n) => String(n).padStart(2, "0");
     const ds = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-    timeByDay.push({ date: ds, minutes: logs.filter((l) => l.date === ds).reduce((s, x) => s + (x.minutes || 0), 0) });
+    timeByDay.push({ date: ds, minutes: byDay.get(ds) || 0 });
   }
   const minutesOf = (list) => list.reduce((s, x) => s + (x.minutes || 0), 0);
 
   ok(res, {
     timeByDay,
-    timeByProject: projects.map((p) => ({ id: p.id, name: p.name, minutes: minutesOf(db.timeLogs.filter((l) => { const t = l.taskId ? db.tasks.find((x) => x.id === l.taskId) : null; return t && t.projectId === p.id; })) })),
-    timeByUser: db.users.map((u) => ({ id: u.id, name: u.displayName, minutes: minutesOf(db.timeLogs.filter((l) => l.userId === u.id)) })),
+    timeByProject: projects.map((p) => ({ id: p.id, name: p.name, minutes: byProject.get(p.id) || 0 })),
+    timeByUser: db.users.filter(u => byUser.has(u.id)).map(u => ({ id: u.id, name: u.displayName, minutes: byUser.get(u.id) })),
     projects: projects.map((p) => {
-      const ts = db.tasks.filter((t) => t.projectId === p.id);
-      return { id: p.id, name: p.name, color: p.color, tasks: ts.length,
-        done: ts.filter((t) => t.colId === doneCol).length,
-        overdue: ts.filter((t) => t.dueDate && t.dueDate < today && t.colId !== doneCol).length,
-        progress: ts.length ? Math.round(ts.filter((t) => t.colId === doneCol).length / ts.length * 100) : 0,
-        minutes: minutesOf(db.timeLogs.filter((l) => { const t = l.taskId ? db.tasks.find((x) => x.id === l.taskId) : null; return t && t.projectId === p.id; })) };
+      const counts = taskCounts.get(p.id) || { tasks: 0, done: 0, overdue: 0 };
+      return { id: p.id, name: p.name, color: p.color, ...counts,
+        progress: counts.tasks ? Math.round(counts.done / counts.tasks * 100) : 0,
+        minutes: byProject.get(p.id) || 0 };
     }),
-    clients: db.clients.filter((c) => DB.canReadProject(user, c.projectId)).map((c) => {
-      const ts = db.tasks.filter((t) => t.projectId === c.projectId);
+    clients: DB.visibleItems(user, "clients").map((c) => {
       return { id: c.id, title: c.title, projectName: c.projectId ? (db.projects.find((p) => p.id === c.projectId) || {}).name : "个人",
-        tasks: ts.length, minutes: minutesOf(db.timeLogs.filter((l) => { const t = l.taskId ? db.tasks.find((x) => x.id === l.taskId) : null; return t && t.projectId === c.projectId; })) };
+        tasks: taskCounts.get(c.projectId)?.tasks || 0, minutes: byProject.get(c.projectId) || 0 };
     }),
-    totals: { tasks: tasks.length, done: tasks.filter((t) => t.colId === doneCol).length, overdue: tasks.filter((t) => t.dueDate && t.dueDate < today && t.colId !== doneCol).length, minutes: minutesOf(logs) },
+    totals: { tasks: tasks.length, done: tasks.filter((t) => t.colId === "col_done").length, overdue: tasks.filter((t) => t.dueDate && t.dueDate < today && Workflow.isActive(t)).length, minutes: minutesOf(logs) },
   });
 });
 
 /* ---------- 邮件通知配置 ---------- */
 on("GET", "/api/mail/config", (req, res, _b, user) => {
+  if (user.role !== "owner") return ok(res, { enabled: false });
   const c = db.mailConfig;
   ok(res, c ? { enabled: !!c.enabled, host: c.host, port: c.port, user: c.user, from: c.from, ssl: !!c.ssl, hasPass: !!(c.pass) } : { enabled: false });
 });
@@ -824,10 +809,10 @@ on("POST", "/api/mail/config", async (req, res, body, user) => {
     from: String(body.from || cur.from || "no-reply@localhost").trim(),
     ssl: !!body.ssl,
   };
-  DB.persist();
   ok(res, { ok: true });
 });
 on("POST", "/api/mail/test", async (req, res, _b, user) => {
+  check(user.role === "owner", "仅管理员可以测试邮件", 403);
   const cfg = db.mailConfig;
   if (!cfg || !cfg.enabled || !cfg.host) return fail(res, 400, "请先配置 SMTP");
   if (!user.email) return fail(res, 400, "请先在设置中填写你的邮箱");
@@ -843,17 +828,8 @@ on("GET", "/api/users", (req, res, _b, user) => {
   ok(res, db.users.map(publicUser));
 });
 on("POST", "/api/users", async (req, res, body, user) => {
-  if (user.role !== "owner") return fail(res, 403, "仅管理员可创建账号");
-  const { username, password, displayName, role } = body || {};
-  const un = String(username || "").trim().toLowerCase();
-  if (!un || !password) return fail(res, 400, "用户名和密码必填");
-  if (DB.findUserByName(un)) return fail(res, 409, "用户名已存在");
-  const salt = DB.makeSalt();
-  const u = { id: DB.uid("u_"), username: un, passwordHash: DB.hashPassword(password, salt), salt,
-    displayName: (displayName || un).trim().slice(0, 24), role: role === "owner" ? "member" : (role || "member"), createdAt: DB.now() };
-  db.users.push(u);
-  DB.persist();
-  ok(res, publicUser(u));
+  check(user.role === "owner", "仅管理员可创建账号", 403);
+  ok(res, publicUser(await createAccount(body)));
 });
 
 /* ---------- 示例数据（管理员一键填充） ---------- */
@@ -873,69 +849,105 @@ on("POST", "/api/seed", async (req, res, _b, user) => {
     mk("评审新版 UI 方案", "对齐字节跳动风格的视觉与动效细节。", "col_todo", "high", DB.dayStr(), "", ["UI", "评审"]),
     mk("整理知识库文档目录", "为笔记建立清晰的分类体系。", "col_done", "mid", DB.dayStr(), "", ["知识库"]),
   );
+  for (const t of db.tasks.filter(t => t.projectId === p.id)) {
+    Object.assign(t, { dispatcherId: user.id, assigneeId: user.id, ccIds: [], collaboratorIds: [], history: [] });
+    if (t.colId !== "col_done") t.colId = "col_doing";
+  }
   db.goals.push({ id: DB.uid("g_"), title: "打造体验一流的协作工作台", desc: "让每个功能都有清晰的入口与流畅的交互。", color: "#4f6bff", dueDate: "", krs: [
     { id: DB.uid("k_"), title: "完成核心模块开发", value: 70 }, { id: DB.uid("k_"), title: "多轮 UI 打磨", value: 40 },
   ], userId: user.id, createdAt: DB.now(), updatedAt: DB.now() });
   db.notes.push({ id: DB.uid("n_"), title: "设计原则", content: "## 设计原则\n\n- **克制的动效**：所有动画不超过 0.3s\n- **信息密度适中**：一屏之内呈现最重要的信息\n- **随时可继续**：关闭页面后重新打开，一切都在原地\n\n> 好的工具让人忘记工具本身。", category: "产品", pinned: true, userId: user.id, createdAt: DB.now(), updatedAt: DB.now() });
   db.milestones.push({ id: DB.uid("ms_"), projectId: p.id, title: "v1.0 里程碑", desc: "核心功能稳定可用", startDate: DB.dayStr(), endDate: "", color: "#8b5cf6", createdAt: DB.now() });
-  DB.persist();
   ok(res, { ok: true });
 });
 
 /* ================= 请求分发 ================= */
-function handleApi(req, res, user) {
-  const url = new URL(req.url, "http://x");
-  const pathname = url.pathname;
-  for (const r of routes) {
-    if (r.method !== req.method) continue;
-    const m = pathname.match(r.rx);
-    if (!m) continue;
-    const params = m.slice(1);
-    // 仅登录/注册接口免预认证，其余全部需要 token
-    const needAuth = !pathname.startsWith("/api/auth/login") && !pathname.startsWith("/api/auth/register");
-    const u = needAuth ? auth(req, res) : user;
-    if (needAuth && !u) return;
-    if (req.method === "GET" || req.method === "DELETE") {
-      return r.handler(req, res, null, u, params);
-    }
-    return readBody(req).then((buf) => {
-      let body = {};
-      try { body = buf.length ? JSON.parse(buf.toString("utf8")) : {}; } catch (e) { return fail(res, 400, "JSON 解析失败"); }
-      return r.handler(req, res, body, u, params);
-    }).catch((e) => fail(res, 400, e.message));
-  }
-  fail(res, 404, "接口不存在: " + req.method + " " + pathname);
+const attempts = new Map();
+function checkLoginRate(address) {
+  const time = Date.now();
+  for (const [ip, entry] of attempts) if (entry.until < time) attempts.delete(ip);
+  const entry = attempts.get(address) || { count: 0, until: time + 60_000 };
+  attempts.set(address, entry);
+  check(++entry.count <= 40, "尝试过于频繁，请稍后再试", 429);
 }
 
-function serveStatic(req, res) {
-  const url = new URL(req.url, "http://x");
-  let p = url.pathname;
-  if (p === "/") p = "/index.html";
-  const fp = path.normalize(path.join(ROOT, p));
-  if (!fp.startsWith(ROOT)) return fail(res, 403, "禁止访问");
-  const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
-  if (!fs.existsSync(fp) || !fs.statSync(fp).isFile()) { res.writeHead(404, { "Content-Type": "text/plain" }); res.end("404 Not Found"); return; }
-  const ext = path.extname(fp).toLowerCase();
-  res.writeHead(200, { "Content-Type": types[ext] || "application/octet-stream" });
-  fs.createReadStream(fp).pipe(res);
+function validateInput(value, depth = 0) {
+  check(depth < 24, "数据层级过深");
+  if (!value || typeof value !== "object") return;
+  for (const [key, child] of Object.entries(value)) {
+    check(!["__proto__", "constructor", "prototype"].includes(key), "字段无效");
+    if (key === "color") check(/^#[\da-f]{6}$/i.test(child), "颜色无效");
+    validateInput(child, depth + 1);
+  }
 }
 
-const server = http.createServer((req, res) => {
-  if (req.url.startsWith("/api/")) {
-    const u = null;
-    // 登录/注册接口不需要预认证；其余在 handleApi 内认证
-    return handleApi(req, res, u);
+async function handleApi(req, res, pathname) {
+  const route = routes.find(r => r.method === req.method && r.rx.test(pathname));
+  check(route, "接口不存在", 404);
+  const params = pathname.match(route.rx).slice(1);
+  const anonymous = ["/api/auth/register", "/api/auth/login"].includes(pathname);
+  if (anonymous) checkLoginRate(req.socket.remoteAddress);
+  const user = anonymous ? null : auth(req, res);
+  if (!anonymous && !user) return;
+  if (req.method === "GET") return route.handler(req, res, null, user, params);
+
+  const raw = await readBody(req, pathname === "/api/files" ? 70 * 1024 * 1024 : 4 * 1024 * 1024);
+  let body;
+  try { body = raw.length ? JSON.parse(raw.toString("utf8")) : {}; }
+  catch { return fail(res, 400, "JSON 解析失败"); }
+  check(body && typeof body === "object" && !Array.isArray(body), "无效请求");
+  validateInput(body);
+  // Slow external I/O must not stall unrelated writes. LLM mutations require
+  // confirmation via /agent/action. Only the local chat fallback writes here.
+  if (pathname === "/api/agent/chat" || pathname === "/api/mail/test") {
+    return route.handler(req, res, body, user, params);
   }
-  serveStatic(req, res);
+  const result = await DB.write(async () => {
+    const output = { buffered: true };
+    const actor = anonymous ? null : auth(req, output);
+    await route.handler(req, output, body, actor, params);
+    return output.result;
+  });
+  ok(res, result);
+}
+
+function serveStatic(req, res, pathname) {
+  const file = pathname === "/" ? "/index.html" : pathname;
+  check(req.method === "GET" || req.method === "HEAD", "请求方法无效", 405);
+  check(/^\/(?:index\.html|js\/[\w.-]+\.js|css\/[\w.-]+\.css)$/.test(file), "资源不存在", 404);
+  const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
+  const stream = fs.createReadStream(path.join(ROOT, file));
+  stream.on("error", () => res.headersSent ? res.destroy() : fail(res, 404, "资源不存在"));
+  stream.on("open", () => {
+    res.writeHead(200, { "Content-Type": types[path.extname(file)] + "; charset=utf-8" });
+    stream.pipe(res);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  try {
+    const pathname = new URL(req.url, "http://localhost").pathname;
+    if (pathname.startsWith("/api/")) await handleApi(req, res, pathname);
+    else serveStatic(req, res, pathname);
+  } catch (err) {
+    if (!err.status) console.error("请求失败", err.code || err.name, err.stack?.split("\n")[1]);
+    if (!res.headersSent) fail(res, err.status || 500, err.status ? err.message : "请求失败，请重试");
+  }
 });
 
-server.listen(PORT, () => {
+DB.initialize().then(() => server.listen(PORT, HOST, () => {
   Agent.startScheduler();
   console.log("==============================================");
   console.log("  灵犀工作台 · 服务已启动");
-  console.log(`  本机访问  →  http://localhost:${PORT}`);
-  console.log(`  局域网访问 →  http://<本机IP>:${PORT}`);
+  console.log(`  监听地址  →  http://${HOST}:${PORT}`);
   console.log("  首次使用：注册第一个账号将自动成为管理员");
   console.log("  Agent 调度器：已启动");
   console.log("==============================================");
+})).catch(err => {
+  console.error("工作台启动失败", err.message);
+  process.exit(1);
 });
