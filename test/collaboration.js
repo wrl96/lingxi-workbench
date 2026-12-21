@@ -14,6 +14,33 @@ before(async () => {
 });
 after(async () => stop());
 
+test("修改密码仅作用于本人，重启后旧密码和各端旧会话仍然失效", async () => {
+  const username = "password-test", currentPassword = randomUUID(), newPassword = randomUUID();
+  const first = await call(null, "auth/register", { username, password: currentPassword });
+  const login = (password, status) => call(null, "auth/login", { username, password }, status);
+  const second = await login(currentPassword);
+  const path = "profile/password";
+  const change = { currentPassword, newPassword, userId: owner.user.id };
+  await call(null, path, change, 401);
+  await call(first.token, path, { ...change, currentPassword: randomUUID() }, 400);
+  for (const invalid of [null, {}, "", "short", "        ", "x".repeat(257), currentPassword]) {
+    await call(first.token, path, { currentPassword, newPassword: invalid }, 400);
+  }
+  await call(second.token, "me");
+  const results = await Promise.all([first, second].map(s => request(s.token, path, change)));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 401]);
+  assert.deepEqual(results.find(r => r.status === 200).data, { ok: true });
+  await call(first.token, "me", null, 401);
+  await stop();
+  await start();
+  await call(second.token, "me", null, 401);
+  await call(owner.token, "me");
+  await login(currentPassword, 401);
+  const fresh = await login(newPassword);
+  assert.equal(fresh.user.id, first.user.id);
+  assert.equal(fresh.user.passwordHash, undefined);
+});
+
 const id = person => person.user.id;
 const put = (person, path, body, status) => call(person.token, path, body, status, "PUT");
 const del = (person, path, status, body) => call(person.token, path, body, status, "DELETE");

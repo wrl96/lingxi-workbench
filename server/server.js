@@ -159,6 +159,21 @@ on("POST", "/api/auth/logout", (req, res, body, user) => {
 
 on("GET", "/api/me", (req, res, _b, user) => ok(res, publicUser(user)));
 
+on("POST", "/api/profile/password", async (req, res, { currentPassword, newPassword }, user) => {
+  checkLoginRate("password:" + user.id);
+  check(typeof currentPassword === "string" && currentPassword.length > 0 && currentPassword.length <= 256, "请输入当前密码");
+  check(typeof newPassword === "string" && newPassword.trim() && newPassword.length >= 8 && newPassword.length <= 256,
+    "新密码须为 8–256 位，不能全为空格");
+  check(newPassword !== currentPassword, "新密码不能和当前密码相同");
+  check(await DB.verifyPassword(user, currentPassword), "当前密码不正确");
+  const salt = DB.makeSalt();
+  user.passwordHash = await DB.hashPassword(newPassword, salt);
+  user.salt = salt;
+  user.sessionVersion = (user.sessionVersion || 0) + 1;
+  user.revoked = {};
+  ok(res, { ok: true });
+});
+
 /* 更新个人资料 */
 on("POST", "/api/profile", async (req, res, body, user) => {
   if (body.displayName !== undefined) user.displayName = String(body.displayName).trim().slice(0, 24) || user.displayName;

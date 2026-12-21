@@ -991,6 +991,50 @@ const noteView = {
 /* ============================================================
    视图：设置
    ============================================================ */
+function changePassword() {
+  const modal = App.UI.modal({
+    title: "修改密码",
+    body: `<form id="change-password">
+      <input type="hidden" autocomplete="username" value="${App.escapeHtml(App.DB.state.user.username)}">
+      <div class="field"><label for="current-password">当前密码</label>
+        <input class="input" type="password" id="current-password" name="currentPassword" autocomplete="current-password" maxlength="256" required></div>
+      <div class="field"><label for="new-password">新密码</label>
+        <input class="input" type="password" id="new-password" name="newPassword" autocomplete="new-password" placeholder="8–256 位" minlength="8" maxlength="256" required></div>
+      <div class="field"><label for="repeat-password">确认新密码</label>
+        <input class="input" type="password" id="repeat-password" name="repeatPassword" autocomplete="new-password" maxlength="256" required></div>
+      <div class="hint">修改后，所有设备都需要用新密码重新登录。</div>
+      <div class="hint" role="alert" style="color:var(--danger)"></div>
+    </form>`,
+    footer: `<button type="button" class="btn" data-cancel>取消</button>
+      <button type="submit" form="change-password" class="btn btn-primary">确认修改</button>`,
+  });
+  const form = modal.body.querySelector("form");
+  const error = form.querySelector("[role=alert]");
+  const submit = modal.foot.querySelector("[type=submit]");
+  modal.foot.querySelector("[data-cancel]").addEventListener("click", () => modal.close());
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const { currentPassword, newPassword, repeatPassword } = form.elements;
+    if (newPassword.value !== repeatPassword.value) {
+      error.textContent = "两次输入的新密码不一致";
+      repeatPassword.focus();
+      return;
+    }
+    error.textContent = "";
+    submit.disabled = true;
+    try {
+      await API.post("/api/profile/password", { currentPassword: currentPassword.value, newPassword: newPassword.value });
+      form.reset();
+      sessionStorage.setItem("lingxi-password-changed", "1");
+      App.endSession();
+    } catch (e) {
+      error.textContent = e.message;
+      submit.disabled = false;
+    }
+  });
+}
+
 const settingsView = {
   render() {
     const S = App.DB.state;
@@ -1023,6 +1067,7 @@ const settingsView = {
             </div>
             <div class="hint">填写后，配置 SMTP 的服务器会向该邮箱发送任务分配、评论等邮件通知</div>
           </div>
+          <button class="btn mt-12" data-change-password>修改密码</button>
         </div>
       </div>
 
@@ -1107,6 +1152,7 @@ const settingsView = {
         App.render();
       } catch (e) { App.UI.toast(e.message, "error"); }
     });
+    el.querySelector("[data-change-password]").addEventListener("click", changePassword);
     const emailInput = el.querySelector("[data-email]");
     if (emailInput) {
       el.querySelector("[data-saveemail]").addEventListener("click", async () => {
