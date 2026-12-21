@@ -43,16 +43,16 @@ const WorkflowUI = (() => {
   }
   const groupNames = { memberIds: "团队成员", collaboratorIds: "协同人", ccIds: "抄送人" };
   const byDeadline = (a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || a.createdAt - b.createdAt;
-  const memberIds = (projectId, role) => state().members.filter(m => m.projectId === projectId && m.role === role).map(m => m.userId);
+  const memberIds = (projectId, role) => state().members.filter(m => m.projectId === projectId &&
+    (role === "cc" ? m.isCc : m.role === role)).map(m => m.userId);
   const options = users => users.map(u => ({ value: u.id, label: u.displayName + (u.id === state().user.id ? "（我）" : "") }));
 
-  // Inline and batch assignment must preserve existing read-only copies.
+  // Inline and batch assignments require a shared project execution role.
   function assigneeOptions(tasks) {
-    if (!tasks.length) return [];
+    if (!tasks.length || tasks.some(t => t.projectId && t.permissions?.assign === false)) return [];
     const { members, user, allUsers } = state();
     const projects = new Set(tasks.map(t => t.projectId));
-    const copies = new Set(tasks.flatMap(t => t.ccIds));
-    let people = allUsers.filter(u => !copies.has(u.id));
+    let people = allUsers;
     for (const projectId of projects) {
       const allowed = projectId
         ? members.filter(m => m.projectId === projectId && m.role !== "viewer").map(m => m.userId)
@@ -64,7 +64,7 @@ const WorkflowUI = (() => {
 
   function choose(name, users, selected = []) {
     return `<div class="people-list" role="group" aria-label="${groupNames[name]}">${users.map(u =>
-      `<label><input type="checkbox" name="${name}" value="${esc(u.id)}" ${selected.includes(u.id) ? "checked" : ""}>${esc(u.displayName)}</label>`
+      `<label><input type="checkbox" name="${name}" value="${esc(u.id)}" ${selected.includes(u.id) ? "checked" : ""}>${esc(u.displayName)}${u.id === state().user.id ? "（我）" : ""}</label>`
     ).join("")}<span class="people-empty">暂无其他可选人员</span></div>`;
   }
   function selected(root, name) {
@@ -84,25 +84,28 @@ const WorkflowUI = (() => {
       for (const field of root.querySelectorAll(".date-pair input")) field.required = Boolean(id);
       people.hidden = !id;
       if (!id) { people.innerHTML = ""; return; }
+      if (task && !task.permissions.assign) {
+        people.innerHTML = `<p class="task-copies">单项抄送可编辑任务内容，项目人员和关联项由项目内成员维护。</p>`;
+        return;
+      }
       const team = state().members.filter(m => m.projectId === id && m.role !== "viewer").map(m => m.user).filter(Boolean);
-      const owner = state().projects.find(p => p.id === id)?.ownerId;
-      const copies = memberIds(id, "viewer");
-      const dispatcher = task?.dispatcherId || state().user.id;
+      const copies = memberIds(id, "cc");
+      const dispatchers = [{ value: "", label: "同任务责任人" }, ...options(team)];
       people.innerHTML = `
         <div class="form-grid">
           <div class="field"><label>责任人</label>${personSelect("assigneeId", team, task?.assigneeId || state().user.id)}</div>
-          <div class="field"><label>派发人</label><div class="task-dispatcher">${names([dispatcher])} · 负责验收</div></div>
+          <div class="field"><label>派发人</label>${App.UI.selectHtml("dispatcherId", dispatchers, task?.dispatcherId || "", "派发人")}</div>
         </div>
         <div class="field"><label>协同人</label>${choose("collaboratorIds", team, task?.collaboratorIds)}</div>
-        <div class="field"><label>抄送人（只读）</label>
-          ${copies.length ? `<div class="task-copies">项目已抄送 ${names(copies)}</div>` : ""}
-          ${choose("ccIds", state().allUsers.filter(u => ![dispatcher, owner, ...copies].includes(u.id)), task?.ccIds)}
+        <div class="field"><label>任务抄送人</label>
+          ${copies.length ? `<div class="task-copies">项目抄送人 · ${names(copies)}</div>` : ""}
+          ${choose("ccIds", state().allUsers, task?.ccIds)}
+          <div class="hint">任务和项目的抄送人都能编辑、评论和直接验收。任一人验收即可，提交前至少选一人。</div>
         </div>`;
       const assignee = people.querySelector("[name=assigneeId]");
       function reconcile() {
-        const collaborators = selected(people, "collaboratorIds");
-        for (const input of people.querySelectorAll("input")) {
-          input.disabled = input.value === assignee.value || (input.name === "ccIds" && collaborators.includes(input.value));
+        for (const input of people.querySelectorAll("input[name=collaboratorIds]")) {
+          input.disabled = input.value === assignee.value;
           if (input.disabled) input.checked = false;
         }
       }
@@ -115,10 +118,10 @@ const WorkflowUI = (() => {
 
   function projectHeader(p) {
     const list = memberIds(p.id, "editor");
-    const copies = memberIds(p.id, "viewer");
+    const copies = memberIds(p.id, "cc");
     return `<div class="project-summary">
       <button class="btn btn-sm" data-back>全部项目</button>
-      <h2>${esc(p.name)}${p.myRole === "viewer" ? ' <span class="tag tag-gray">只读抄送</span>' : ""}</h2>
+      <h2>${esc(p.name)}${copies.includes(state().user.id) ? ' <span class="tag tag-accent">项目抄送人</span>' : ""}</h2>
       ${p.desc ? `<p>${esc(p.desc)}</p>` : ""}
       <div class="flex gap-12 flex-wrap">
         <span>负责人 · ${names([p.ownerId])}</span>
@@ -130,11 +133,16 @@ const WorkflowUI = (() => {
     </div>`;
   }
 
+  function reviewLabel(task) {
+    if (task.permissions.review) return "待我验收";
+    return task.reviewerIds.length ? `等待 ${names(task.reviewerIds)} 验收` : "待补选抄送人";
+  }
+
   function reviewSummary(task) {
     const returned = returnNote(task);
     if (returned) return `<div class="review-summary returned"><strong>${names([returned.userId])} 退回修改</strong><p>${esc(returned.content)}</p></div>`;
     if (task.colId === "col_review") {
-      const next = task.permissions.review ? "请核对交付内容，确认完成或退回修改" : `等待 ${names([task.dispatcherId])} 验收`;
+      const next = task.permissions.review ? "请核对交付内容，确认完成或退回修改" : reviewLabel(task);
       return `<div class="review-summary">${names([task.submittedBy])} 已提交 · ${next}</div>`;
     }
     if (task.confirmedBy) return `<div class="review-summary">${names([task.confirmedBy])} 已验收 · ${new Date(task.completedAt).toLocaleString("zh-CN", { hour12: false })}</div>`;
@@ -144,12 +152,12 @@ const WorkflowUI = (() => {
   function taskDetails(task) {
     const rights = task.permissions;
     const project = state().projects.find(p => p.id === task.projectId);
-    const copies = [...new Set([...memberIds(task.projectId, "viewer"), ...task.ccIds])];
+    const copies = task.reviewerIds;
     const comments = state().comments.filter(c => c.taskId === task.id);
     const history = [...task.history, ...comments.map(c => ({ ...c, action: "评论" }))].sort((a, b) => b.createdAt - a.createdAt);
     const actionButton = (action, label, primary = false) =>
       `<button class="btn ${primary ? "btn-primary" : ""}" data-action="${action}">${label}</button>`;
-    const prompt = rights.review ? "填写验收意见，退回时请说明原因" : rights.progress ? "填写进展、交付说明或评论" : "填写评论";
+    const prompt = rights.review ? "填写验收意见，退回时请说明原因" : rights.directApprove ? "填写验收意见、进展或评论" : rights.progress ? "填写进展、交付说明或评论" : "填写评论";
     const body = `<section class="task-detail">
       <div class="flex gap-8 flex-wrap"><span class="tag tag-accent">${status(task)}</span>
       <span>${esc(project?.name || "抄送我的任务")}</span>
@@ -157,6 +165,9 @@ const WorkflowUI = (() => {
       ${reviewSummary(task)}
       <dl><dt>派发人</dt><dd>${names([task.dispatcherId])}</dd><dt>责任人</dt><dd>${names([task.assigneeId])}</dd>
       <dt>协同人</dt><dd>${names(task.collaboratorIds) || "无"}</dd><dt>抄送人</dt><dd>${names(copies) || "无"}</dd></dl>
+      ${!copies.length && task.colId !== "col_done" ? `<div class="review-summary">${rights.addReviewers ? "请补选抄送人继续验收" :
+        rights.edit ? "请编辑任务，补选抄送人后再提交验收" : "请联系派发人或项目负责人补选抄送人"}
+        ${rights.addReviewers ? choose("ccIds", state().allUsers) : ""}</div>` : ""}
       <h3>工作要求</h3><p>${esc(task.desc || "暂无工作要求")}</p>
       ${task.subtasks.length ? `<h3>子任务</h3>${task.subtasks.map(s => `<p>${s.done ? "已完成" : "未完成"} · ${esc(s.title)}</p>`).join("")}` : ""}
       <h3>${task.colId === "col_done" ? "最后填报" : "最新进展"}${task.percent != null ? " · " + task.percent + "%" : ""}</h3><p>${esc(task.progress || "暂无进展")}</p>
@@ -164,7 +175,7 @@ const WorkflowUI = (() => {
         <div class="task-feedback">${actionButton("comment", "发表评论")}
         ${rights.progress ? `<div class="task-report">
           <label>进度 <input class="input" type="number" data-percent min="0" max="100" step="1" aria-label="实际进度百分比" value="${task.percent ?? ""}"> %</label>
-          ${actionButton("progress", "更新进展")}</div>` : ""}</div>` : '<p class="task-copies">只读抄送，可查看任务和全部动态。</p>'}
+          ${actionButton("progress", "更新进展")}</div>` : ""}</div>` : ""}
       <h3>任务动态</h3>
       ${history.map(h => `<div class="task-event"><span>${names([h.userId])} · ${esc(h.action)}${h.percent != null ? " · " + h.percent + "%" : ""}</span>
         <time>${new Date(h.createdAt).toLocaleString("zh-CN", { hour12: false })}</time>
@@ -172,8 +183,10 @@ const WorkflowUI = (() => {
     </section>`;
     const footer = `${rights.edit ? actionButton("edit", "编辑任务") : ""}
       ${rights.review ? actionButton("reject", "退回修改") + actionButton("approve", "确认完成", true) : ""}
-      ${rights.submit ? actionButton("submit", returnNote(task) ? "重新提交验收" : "提交验收", true) : ""}
-      ${!rights.submit && !rights.review ? actionButton("close", "关闭") : ""}`;
+      ${rights.addReviewers ? actionButton("addReviewers", "补选抄送人", true) : ""}
+      ${rights.submit ? actionButton("submit", returnNote(task) ? "重新提交验收" : "提交验收", !rights.directApprove) : ""}
+      ${rights.directApprove ? actionButton("approve", "直接验收完成", true) : ""}
+      ${!rights.review && !rights.directApprove && !rights.addReviewers && !rights.submit ? actionButton("close", "关闭") : ""}`;
     const modal = App.UI.modal({ title: task.title, body, footer, width: "wide", focusBody: true });
     const commentRequest = App.uid();
     const reopen = () => {
@@ -197,6 +210,10 @@ const WorkflowUI = (() => {
       const content = message?.value.trim();
       const percent = modal.body.querySelector("[data-percent]");
       const payload = { action, content, expectedRevision: task.revision ?? 0 };
+      if (action === "addReviewers") {
+        payload.ccIds = selected(modal.body, "ccIds");
+        if (!payload.ccIds.length) return App.UI.toast("请选择抄送人", "error");
+      }
       if (percent && ["progress", "submit"].includes(action)) {
         if (!percent.reportValidity()) return;
         if (percent.value && percent.value !== percent.defaultValue) payload.percent = percent.valueAsNumber;
@@ -252,5 +269,5 @@ const WorkflowUI = (() => {
     return { index, label: `时间已用 ${Math.floor(elapsed)}%` };
   }
 
-  return { schedule, names, status, returnNote, byDeadline, memberIds, personSelect, choose, selected, configureTask, projectHeader, taskDetails, handleConflict, assigneeOptions };
+  return { schedule, names, status, reviewLabel, returnNote, byDeadline, memberIds, personSelect, choose, selected, configureTask, projectHeader, taskDetails, handleConflict, assigneeOptions };
 })();

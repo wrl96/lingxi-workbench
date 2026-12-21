@@ -106,11 +106,11 @@ function makeFrontCtx(token) {
     { action: "退回修改", content: "补充凭证" }, { action: "更新进展" }] };
   ok(returnNote(revision).content === "补充凭证" && workflowStatus(revision) === "需修改", "退回后突出最后一轮意见");
   const pending = { ...revision, colId: "col_review", permissions: { review: true } };
-  ok(!returnNote(pending) && workflowStatus(pending) === "待我验收", "重新提交后仅提示派发人验收");
+  ok(!returnNote(pending) && workflowStatus(pending) === "待我验收", "重新提交后仅提示抄送人验收");
   ok(workflowStatus({ ...pending, permissions: { review: false } }) === "待验收", "其他参与人只显示待验收");
 
   // 创建任务（前端 API → 后端 → 内存）
-  const t = await App.DB.createTask({ title: "端到端测试任务", projectId: App.DB.state.projects[0].id, priority: "high" });
+  const t = await App.DB.createTask({ title: "端到端测试任务", projectId: App.DB.state.projects[0].id, priority: "high", ccIds: [App.DB.state.user.id] });
   ok(App.DB.state.tasks.some((x) => x.id === t.id), "createTask 同步到内存");
   await App.API.post(`/api/tasks/${t.id}/transition`, { action: "submit" });
   const t2 = await App.API.post(`/api/tasks/${t.id}/transition`, { action: "approve" });
@@ -167,7 +167,8 @@ function makeFrontCtx(token) {
   const picks = { projectId: draft.projectId, ccIds: [] };
   ok(assigneeOptions([picks]).some(o => o.value === reg2.data.user.id), "团队成员可被选为责任人");
   const ccTask = { ...picks, ccIds: [reg2.data.user.id] };
-  ok(!assigneeOptions([picks, ccTask]).some(o => o.value === reg2.data.user.id), "批量指派排除任一所选任务的抄送人");
+  ok(assigneeOptions([picks, ccTask]).some(o => o.value === reg2.data.user.id), "批量指派允许兼任抄送人的团队成员");
+  ok(!assigneeOptions([picks, { ...ccTask, permissions: { assign: false } }]).length, "单项抄送不能通过批量操作变更项目成员分配");
   const common = assigneeOptions([picks, { projectId: null, ccIds: [] }]);
   ok(common.length === 1 && common[0].value === App.DB.state.user.id,
     "跨项目批量指派仅允许共同可选的成员");

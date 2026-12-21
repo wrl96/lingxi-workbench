@@ -424,7 +424,7 @@ const tasksView = {
       S.projects.map((p) => `<option value="${p.id}" ${f.proj === p.id ? "selected" : ""}>${App.escapeHtml(p.name)}</option>`).join("");
 
     const priName = { high: "高", mid: "中", low: "低" };
-    const userSel = task => !task.permissions.edit ? `<option>${WorkflowUI.names([task.assigneeId])}</option>` :
+    const userSel = task => !task.permissions.assign ? `<option>${WorkflowUI.names([task.assigneeId])}</option>` :
       WorkflowUI.assigneeOptions([task]).map(o => `<option value="${escapeHtml(o.value)}" ${o.value === task.assigneeId ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
     const msName = (id) => { const ms = S.milestones.find((x) => x.id === id); return ms ? ms.title : ""; };
 
@@ -437,7 +437,7 @@ const tasksView = {
         </td>
         <td><select data-f="priority" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px">${["high", "mid", "low"].map((p) => `<option value="${p}" ${t.priority === p ? "selected" : ""}>${priName[p]}</option>`).join("")}</select></td>
         <td>${t.projectId ? WorkflowUI.status(t) : App.UI.selectHtml("status", S.columns.map(c => ({ value: c.id, label: c.name })), t.colId).replace("<select", `<select data-f="colId" data-id="${t.id}"`)}</td>
-        <td><select data-f="assigneeId" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px;max-width:110px">${userSel(t)}</select></td>
+        <td><select data-f="assigneeId" ${t.permissions.assign ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px;max-width:110px">${userSel(t)}</select></td>
         <td><input type="date" data-f="dueDate" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" value="${escapeHtml(t.dueDate || "")}" style="border:none;background:transparent;font-size:12px;color:var(--text);width:110px"></td>
         <td>${t.milestoneId ? `<span class="tag tag-teal">${escapeHtml(msName(t.milestoneId))}</span>` : `<span class="muted small">—</span>`}</td>
       </tr>`).join("");
@@ -507,6 +507,7 @@ const tasksView = {
       if (cnt) cnt.textContent = this.selected.size;
       if (!this.selected.size) return;
       const selected = S.tasks.filter(task => this.selected.has(task.id));
+      bar.querySelector("[data-batchdel]").disabled = selected.some(t => !t.permissions.remove);
       const people = WorkflowUI.assigneeOptions(selected);
       const select = bar.querySelector("[data-batchact=assigneeId]");
       select.disabled = !people.length;
@@ -628,7 +629,7 @@ const kanbanView = {
       const project = projects.get(t.projectId);
       const matches = {
         assignee: t.assigneeId === id, dispatcher: t.dispatcherId === id,
-        collaborator: t.collaboratorIds.includes(id), cc: t.ccIds.includes(id) || project?.myRole === "viewer",
+        collaborator: t.collaboratorIds.includes(id), cc: t.reviewerIds.includes(id),
         review: t.permissions.review,
       };
       if (this.role === "all") return project?.ownerId === id || Object.values(matches).some(Boolean);
@@ -648,7 +649,7 @@ const kanbanView = {
         <strong>${App.escapeHtml(task.title)}</strong>
         <span>责任人 ${WorkflowUI.names([task.assigneeId])}${showPercent ? " · 实际进度 " + task.percent + "%" : ""}</span>
         ${showPercent ? `<span class="progress thin" aria-hidden="true"><i style="width:${task.percent}%"></i></span>` : ""}
-        ${task.colId === "col_review" ? `<span class="task-review">${task.permissions.review ? "待我验收" : "等待 " + WorkflowUI.names([task.dispatcherId]) + " 验收"}</span>` : ""}
+        ${task.colId === "col_review" ? `<span class="task-review">${WorkflowUI.reviewLabel(task)}</span>` : ""}
         ${returned ? `<span class="task-return ellipsis">需修改 · ${App.escapeHtml(returned.content)}</span>` :
           task.progress ? `<span class="ellipsis">${App.escapeHtml(task.progress)}</span>` : ""}
         <span class="schedule-deadline">${App.escapeHtml(task.dueDate || "未设截止日")} · ${label}</span>

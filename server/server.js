@@ -211,7 +211,7 @@ on("GET", "/api/bootstrap", (req, res, _b, user) => {
   const pids = new Set(projects.map(p => p.id));
   const directory = new Map(db.users.map(u => [u.id, directoryEntry(u)]));
   const members = db.projectMembers.filter(m => pids.has(m.projectId)).map(m =>
-    ({ ...m, user: directory.get(m.userId) || null }));
+    ({ ...m, isCc: Workflow.isCopy(m), user: directory.get(m.userId) || null }));
   ok(res, {
     user: publicUser(user),
     allUsers: [...directory.values()],
@@ -266,7 +266,7 @@ on("GET", "/api/projects/:id/members", (req, res, _b, user, m) => {
   if (!DB.canReadProject(user, p.id)) return fail(res, 403, "无权访问");
   const list = db.projectMembers.filter((x) => x.projectId === p.id).map((x) => {
     const u = DB.findUser(x.userId);
-    return { projectId: x.projectId, userId: x.userId, role: x.role, user: u ? directoryEntry(u) : null };
+    return { projectId: x.projectId, userId: x.userId, role: x.role, isCc: Workflow.isCopy(x), user: u ? directoryEntry(u) : null };
   });
   ok(res, list);
 });
