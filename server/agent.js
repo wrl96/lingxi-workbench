@@ -55,7 +55,9 @@ function updateFromTool(ctx, args) {
   const task = db.tasks.find(t => t.id === args.taskId);
   Workflow.check(DB.canReadTask(ctx.user, task), "无权操作此任务", 403);
   if (task.projectId && args.colId === "col_done") {
-    return { ok: true, data: Workflow.transition(ctx.user, task, { action: "submit" }) };
+    const rights = Workflow.permissions(ctx.user, task);
+    const action = rights.directApprove || rights.review ? "approve" : "submit";
+    return { ok: true, data: Workflow.transition(ctx.user, task, { action }) };
   }
   const { colId, dueDate, priority, assigneeId } = args;
   const data = Workflow.saveTask(ctx.user, { colId, dueDate, priority, assigneeId }, task);
@@ -408,7 +410,7 @@ const FAQ = [
   { keys: ["周报", "周报生成", "weekly"], answer: "在「Agent」→「技能库」点击「周报生成」即可，也可在自动化规则中设置每周一自动生成，例如 cron 表达式：`0 9 * * 1`" },
   { keys: ["逾期", "超期", "延迟"], answer: "在「Agent」→「技能库」运行「逾期扫描」，勾选「发送提醒通知」即可一键提醒相关成员。也可设置定时规则每天扫描。" },
   { keys: ["备份", "导出", "迁移", "数据"], answer: "数据保存在服务器端 `server/data/db.json`，直接复制该文件即可备份。也可以在工作台「设置」页导出个人数据 JSON。" },
-  { keys: ["权限", "角色", "只读", "viewer"], answer: "角色说明：\n- 项目负责人（owner）：管理成员、删除项目\n- 可编辑（editor）：增删改项目内任务/评论/文件等\n- 只读（viewer）：只能查看，不能修改\n系统管理员（第一个注册的账号）可管理全部项目与用户。" },
+  { keys: ["权限", "角色", "只读", "viewer"], answer: "项目负责人管理成员和项目。团队成员可以创建任务。任务责任人和项目负责人可以提交验收。任务或项目的抄送人可以编辑、评论、直接验收完成，也可以退回已提交的任务。派发人需要被抄送才能验收。" },
   { keys: ["深色", "主题", "夜间"], answer: "点击顶栏的月亮/太阳图标即可切换深色/浅色主题，设置页也可切换，选择会保存在本地。" },
 ];
 

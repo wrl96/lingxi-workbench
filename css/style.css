@@ -1193,7 +1193,6 @@ h1, h2, h3, h4 { font-weight: 600; line-height: 1.35; }
 .people-list:has(input:enabled) .people-empty,
 .date-pair .field:not(:has(input:required)) .req { display: none; }
 .people-empty, .task-copies { font-size: 13px; color: var(--text-2); }
-.task-dispatcher { padding-block: 9px; overflow-wrap: anywhere; }
 .task-relations { margin-bottom: 16px; }
 .task-relations summary { cursor: pointer; color: var(--text-2); font-weight: 600; padding-block: 6px; }
 .task-relations [data-relations] { margin-top: 10px; }

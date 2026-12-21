@@ -14,6 +14,13 @@
   }
 
   /* ---------- 登录视图 ---------- */
+  App.endSession = () => {
+    App.API.clearToken();
+    localStorage.removeItem("lingxi-chat-session");
+    localStorage.removeItem("lingxi-timer");
+    location.replace(location.pathname);
+  };
+
   function renderLogin() {
     const fab = document.querySelector("[data-agent-fab]");
     if (fab) fab.style.display = "none";
@@ -42,6 +49,10 @@
       </form>
     </div>`;
 
+    if (sessionStorage.getItem("lingxi-password-changed")) {
+      sessionStorage.removeItem("lingxi-password-changed");
+      App.UI.toast("密码已修改，请使用新密码登录");
+    }
     let mode = "login";
     const un = content.querySelector("[data-un]");
     const pw = content.querySelector("[data-pw]");
@@ -183,10 +194,7 @@
       } catch (err) {
         if (err.status !== 401) App.UI.toast("已退出本机，其他设备请分别退出", "error");
       } finally {
-        App.API.clearToken();
-        localStorage.removeItem("lingxi-chat-session");
-        localStorage.removeItem("lingxi-timer");
-        location.replace(location.pathname);
+        App.endSession();
       }
     });
     sidebar.querySelectorAll(".nav-item").forEach((item) => {

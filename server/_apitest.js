@@ -74,8 +74,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const regC = await api("POST", "/api/auth/register", { username: "carol", password: "pass1234", displayName: "小卡" });
   const tokC = regC.data.token;
   await api("POST", `/api/projects/${pid}/members`, { userId: regC.data.user.id, role: "viewer" }, tokA);
-  const cDeny = await api("POST", "/api/tasks", { title: "只读尝试写", projectId: pid }, tokC);
-  ok(cDeny.status === 403, "viewer 写任务被拒绝(403)");
+  const cDeny = await api("POST", "/api/tasks", { title: "项目抄送尝试创建", projectId: pid }, tokC);
+  ok(cDeny.status === 403, "仅项目抄送不能新建任务(403)");
   const cRead = await api("GET", "/api/bootstrap", null, tokC);
   ok(cRead.data.tasks.some((t) => t.id === t1.data.id), "viewer 可以读项目任务");
 

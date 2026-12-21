@@ -424,7 +424,7 @@ const tasksView = {
       S.projects.map((p) => `<option value="${p.id}" ${f.proj === p.id ? "selected" : ""}>${App.escapeHtml(p.name)}</option>`).join("");
 
     const priName = { high: "高", mid: "中", low: "低" };
-    const userSel = task => !task.permissions.edit ? `<option>${WorkflowUI.names([task.assigneeId])}</option>` :
+    const userSel = task => !task.permissions.assign ? `<option>${WorkflowUI.names([task.assigneeId])}</option>` :
       WorkflowUI.assigneeOptions([task]).map(o => `<option value="${escapeHtml(o.value)}" ${o.value === task.assigneeId ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
     const msName = (id) => { const ms = S.milestones.find((x) => x.id === id); return ms ? ms.title : ""; };
 
@@ -437,7 +437,7 @@ const tasksView = {
         </td>
         <td><select data-f="priority" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px">${["high", "mid", "low"].map((p) => `<option value="${p}" ${t.priority === p ? "selected" : ""}>${priName[p]}</option>`).join("")}</select></td>
         <td>${t.projectId ? WorkflowUI.status(t) : App.UI.selectHtml("status", S.columns.map(c => ({ value: c.id, label: c.name })), t.colId).replace("<select", `<select data-f="colId" data-id="${t.id}"`)}</td>
-        <td><select data-f="assigneeId" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px;max-width:110px">${userSel(t)}</select></td>
+        <td><select data-f="assigneeId" ${t.permissions.assign ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px;max-width:110px">${userSel(t)}</select></td>
         <td><input type="date" data-f="dueDate" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" value="${escapeHtml(t.dueDate || "")}" style="border:none;background:transparent;font-size:12px;color:var(--text);width:110px"></td>
         <td>${t.milestoneId ? `<span class="tag tag-teal">${escapeHtml(msName(t.milestoneId))}</span>` : `<span class="muted small">—</span>`}</td>
       </tr>`).join("");
@@ -507,6 +507,7 @@ const tasksView = {
       if (cnt) cnt.textContent = this.selected.size;
       if (!this.selected.size) return;
       const selected = S.tasks.filter(task => this.selected.has(task.id));
+      bar.querySelector("[data-batchdel]").disabled = selected.some(t => !t.permissions.remove);
       const people = WorkflowUI.assigneeOptions(selected);
       const select = bar.querySelector("[data-batchact=assigneeId]");
       select.disabled = !people.length;
@@ -628,7 +629,7 @@ const kanbanView = {
       const project = projects.get(t.projectId);
       const matches = {
         assignee: t.assigneeId === id, dispatcher: t.dispatcherId === id,
-        collaborator: t.collaboratorIds.includes(id), cc: t.ccIds.includes(id) || project?.myRole === "viewer",
+        collaborator: t.collaboratorIds.includes(id), cc: t.reviewerIds.includes(id),
         review: t.permissions.review,
       };
       if (this.role === "all") return project?.ownerId === id || Object.values(matches).some(Boolean);
@@ -648,7 +649,7 @@ const kanbanView = {
         <strong>${App.escapeHtml(task.title)}</strong>
         <span>责任人 ${WorkflowUI.names([task.assigneeId])}${showPercent ? " · 实际进度 " + task.percent + "%" : ""}</span>
         ${showPercent ? `<span class="progress thin" aria-hidden="true"><i style="width:${task.percent}%"></i></span>` : ""}
-        ${task.colId === "col_review" ? `<span class="task-review">${task.permissions.review ? "待我验收" : "等待 " + WorkflowUI.names([task.dispatcherId]) + " 验收"}</span>` : ""}
+        ${task.colId === "col_review" ? `<span class="task-review">${WorkflowUI.reviewLabel(task)}</span>` : ""}
         ${returned ? `<span class="task-return ellipsis">需修改 · ${App.escapeHtml(returned.content)}</span>` :
           task.progress ? `<span class="ellipsis">${App.escapeHtml(task.progress)}</span>` : ""}
         <span class="schedule-deadline">${App.escapeHtml(task.dueDate || "未设截止日")} · ${label}</span>
@@ -991,6 +992,50 @@ const noteView = {
 /* ============================================================
    视图：设置
    ============================================================ */
+function changePassword() {
+  const modal = App.UI.modal({
+    title: "修改密码",
+    body: `<form id="change-password">
+      <input type="hidden" autocomplete="username" value="${App.escapeHtml(App.DB.state.user.username)}">
+      <div class="field"><label for="current-password">当前密码</label>
+        <input class="input" type="password" id="current-password" name="currentPassword" autocomplete="current-password" maxlength="256" required></div>
+      <div class="field"><label for="new-password">新密码</label>
+        <input class="input" type="password" id="new-password" name="newPassword" autocomplete="new-password" placeholder="8–256 位" minlength="8" maxlength="256" required></div>
+      <div class="field"><label for="repeat-password">确认新密码</label>
+        <input class="input" type="password" id="repeat-password" name="repeatPassword" autocomplete="new-password" maxlength="256" required></div>
+      <div class="hint">修改后，所有设备都需要用新密码重新登录。</div>
+      <div class="hint" role="alert" style="color:var(--danger)"></div>
+    </form>`,
+    footer: `<button type="button" class="btn" data-cancel>取消</button>
+      <button type="submit" form="change-password" class="btn btn-primary">确认修改</button>`,
+  });
+  const form = modal.body.querySelector("form");
+  const error = form.querySelector("[role=alert]");
+  const submit = modal.foot.querySelector("[type=submit]");
+  modal.foot.querySelector("[data-cancel]").addEventListener("click", () => modal.close());
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const { currentPassword, newPassword, repeatPassword } = form.elements;
+    if (newPassword.value !== repeatPassword.value) {
+      error.textContent = "两次输入的新密码不一致";
+      repeatPassword.focus();
+      return;
+    }
+    error.textContent = "";
+    submit.disabled = true;
+    try {
+      await API.post("/api/profile/password", { currentPassword: currentPassword.value, newPassword: newPassword.value });
+      form.reset();
+      sessionStorage.setItem("lingxi-password-changed", "1");
+      App.endSession();
+    } catch (e) {
+      error.textContent = e.message;
+      submit.disabled = false;
+    }
+  });
+}
+
 const settingsView = {
   render() {
     const S = App.DB.state;
@@ -1023,6 +1068,7 @@ const settingsView = {
             </div>
             <div class="hint">填写后，配置 SMTP 的服务器会向该邮箱发送任务分配、评论等邮件通知</div>
           </div>
+          <button class="btn mt-12" data-change-password>修改密码</button>
         </div>
       </div>
 
@@ -1107,6 +1153,7 @@ const settingsView = {
         App.render();
       } catch (e) { App.UI.toast(e.message, "error"); }
     });
+    el.querySelector("[data-change-password]").addEventListener("click", changePassword);
     const emailInput = el.querySelector("[data-email]");
     if (emailInput) {
       el.querySelector("[data-saveemail]").addEventListener("click", async () => {
