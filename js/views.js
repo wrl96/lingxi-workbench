@@ -287,6 +287,7 @@ function taskRowHtml(t, showDue = false) {
         <div class="li-sub flex gap-8 flex-wrap" style="margin-top:2px">
           ${p ? `<span class="flex gap-4"><span class="proj-dot" style="background:${p.color}"></span>${App.escapeHtml(p.name)}</span>` : ""}
           ${t.projectId ? `<span>责任人 ${WorkflowUI.names([t.assigneeId])}</span><span>派发人 ${WorkflowUI.names([t.dispatcherId])}</span>${t.progress ? `<span class="ellipsis">${App.escapeHtml(t.progress.slice(0, 55))}</span>` : ""}` : ""}
+          ${t.projectId && !done ? `<span>${WorkflowUI.timeLabel(t)}</span>` : ""}
           ${t.tags && t.tags.length ? t.tags.map((g) => `<span class="tag tag-gray">#${App.escapeHtml(g)}</span>`).join("") : ""}
         </div>
       </div>
@@ -434,6 +435,7 @@ const tasksView = {
         <td class="ellipsis" style="max-width:230px;cursor:pointer;font-weight:500" data-open>
           ${escapeHtml(t.title)}
           ${(t.dependencies || []).length ? `<span class="tag tag-accent" title="有 ${t.dependencies.length} 个前置任务">${App.ICONS.link}${t.dependencies.length}</span>` : ""}
+          ${t.projectId && t.colId !== "col_done" ? `<div class="li-sub">${WorkflowUI.timeLabel(t)}</div>` : ""}
         </td>
         <td><select data-f="priority" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px">${["high", "mid", "low"].map((p) => `<option value="${p}" ${t.priority === p ? "selected" : ""}>${priName[p]}</option>`).join("")}</select></td>
         <td>${t.projectId ? WorkflowUI.status(t) : App.UI.selectHtml("status", S.columns.map(c => ({ value: c.id, label: c.name })), t.colId).replace("<select", `<select data-f="colId" data-id="${t.id}"`)}</td>
@@ -602,7 +604,7 @@ const tasksView = {
     if (delBtn) {
       delBtn.addEventListener("click", async () => {
         const n = this.selected.size;
-        const ok = await App.UI.confirm({ title: "批量删除", text: `确定删除选中的 ${n} 个任务吗？关联评论/时间记录将一并删除。`, okText: "删除", danger: true });
+        const ok = await App.UI.confirm({ title: "批量删除", text: `确定删除选中的 ${n} 个任务吗？关联评论、附件和时间记录将一并删除。`, okText: "删除", danger: true });
         if (!ok) return;
         await runBatch("删除", App.DB.deleteTask);
       });
@@ -640,19 +642,19 @@ const kanbanView = {
       ["已逾期", "danger"], ["待验收", "accent"], ["已完成", "success"], ["未排期", "text-2"],
     ].map(([title, color]) => ({ title, color, cards: [] }));
     for (const task of tasks) {
-      const { index, label } = WorkflowUI.schedule(task);
+      const { index, label, percent } = WorkflowUI.schedule(task);
       const project = projects.get(task.projectId);
       const returned = WorkflowUI.returnNote(task);
-      const showPercent = task.colId !== "col_done" && Number.isInteger(task.percent);
+      const showPercent = task.colId !== "col_done" && percent !== null;
       groups[index].cards.push(`<button class="k-card schedule-card" data-task="${task.id}">
         <span class="small">${App.escapeHtml(project?.name || (task.projectId ? "任务抄送" : "个人任务"))}</span>
         <strong>${App.escapeHtml(task.title)}</strong>
-        <span>责任人 ${WorkflowUI.names([task.assigneeId])}${showPercent ? " · 实际进度 " + task.percent + "%" : ""}</span>
-        ${showPercent ? `<span class="progress thin" aria-hidden="true"><i style="width:${task.percent}%"></i></span>` : ""}
+        <span>责任人 ${WorkflowUI.names([task.assigneeId])}</span>
+        ${showPercent ? `<span class="progress thin" aria-hidden="true"><i style="width:${percent}%"></i></span>` : ""}
         ${task.colId === "col_review" ? `<span class="task-review">${WorkflowUI.reviewLabel(task)}</span>` : ""}
         ${returned ? `<span class="task-return ellipsis">需修改 · ${App.escapeHtml(returned.content)}</span>` :
           task.progress ? `<span class="ellipsis">${App.escapeHtml(task.progress)}</span>` : ""}
-        <span class="schedule-deadline">${App.escapeHtml(task.dueDate || "未设截止日")} · ${label}</span>
+        <span class="schedule-deadline">${App.escapeHtml(task.dueDate || "未设截止日")} · ${label}${showPercent && index >= 4 ? " · 时间进度 " + percent + "%" : ""}</span>
       </button>`);
     }
     const columns = groups.filter(group => group.cards.length).map(group => `

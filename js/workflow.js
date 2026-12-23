@@ -149,6 +149,28 @@ const WorkflowUI = (() => {
     return "";
   }
 
+  function schedule(task, today = App.todayStr()) {
+    return taskSchedule(task, today);
+  }
+
+  function timeLabel(task) {
+    const { percent, index, label } = schedule(task);
+    if (task.colId === "col_done") return "";
+    if (percent === null) return "未排期";
+    return `时间进度 ${percent}%${index === 4 ? " · " + label : ""}`;
+  }
+
+  function timeMeter(task) {
+    if (task.colId === "col_done") return "";
+    const { percent, elapsed, total, label, index } = schedule(task);
+    if (percent === null) return '<div class="task-copies">未排期，设置开始和截止日期后显示时间进度。</div>';
+    const note = index === 4 || label === "未到开始日" ? label : `已过 ${elapsed} 天，共 ${total} 天`;
+    return `<div class="task-schedule${index === 4 ? " overdue" : ""}">
+      <div><strong>时间进度 ${percent}%</strong><span>${note}</span></div>
+      <div class="progress" role="progressbar" aria-label="时间进度" aria-valuenow="${percent}"><i style="width:${percent}%"></i></div>
+    </div>`;
+  }
+
   function taskDetails(task) {
     const rights = task.permissions;
     const project = state().projects.find(p => p.id === task.projectId);
@@ -162,6 +184,7 @@ const WorkflowUI = (() => {
       <div class="flex gap-8 flex-wrap"><span class="tag tag-accent">${status(task)}</span>
       <span>${esc(project?.name || "抄送我的任务")}</span>
       <span class="task-period">${esc(task.startDate || "未定")} 至 ${esc(task.dueDate || "未定")}</span></div>
+      ${timeMeter(task)}
       ${reviewSummary(task)}
       <dl><dt>派发人</dt><dd>${names([task.dispatcherId])}</dd><dt>责任人</dt><dd>${names([task.assigneeId])}</dd>
       <dt>协同人</dt><dd>${names(task.collaboratorIds) || "无"}</dd><dt>抄送人</dt><dd>${names(copies) || "无"}</dd></dl>
@@ -170,16 +193,21 @@ const WorkflowUI = (() => {
         ${rights.addReviewers ? choose("ccIds", state().allUsers) : ""}</div>` : ""}
       <h3>工作要求</h3><p>${esc(task.desc || "暂无工作要求")}</p>
       ${task.subtasks.length ? `<h3>子任务</h3>${task.subtasks.map(s => `<p>${s.done ? "已完成" : "未完成"} · ${esc(s.title)}</p>`).join("")}` : ""}
-      <h3>${task.colId === "col_done" ? "最后填报" : "最新进展"}${task.percent != null ? " · " + task.percent + "%" : ""}</h3><p>${esc(task.progress || "暂无进展")}</p>
+      <h3>${task.colId === "col_done" ? "最后填报" : "最新进展"}</h3><p>${esc(task.progress || "暂无进展")}</p>
       ${rights.comment ? `<textarea class="textarea" rows="2" data-message maxlength="4000" aria-label="任务反馈" placeholder="${prompt}"></textarea>
-        <div class="task-feedback">${actionButton("comment", "发表评论")}
-        ${rights.progress ? `<div class="task-report">
-          <label>进度 <input class="input" type="number" data-percent min="0" max="100" step="1" aria-label="实际进度百分比" value="${task.percent ?? ""}"> %</label>
-          ${actionButton("progress", "更新进展")}</div>` : ""}</div>` : ""}
+        <input type="file" data-attachment multiple hidden>
+        <div class="pending-attachments" data-chosen aria-live="polite"></div>
+        <div class="task-feedback">
+          <button class="btn" data-action="attach">${App.ICONS.attachment}添加附件</button>
+          <div class="flex gap-8 flex-wrap">${rights.progress ? actionButton("progress", "更新进展") : ""}${actionButton("comment", "发表评论", true)}</div>
+        </div>` : ""}
       <h3>任务动态</h3>
-      ${history.map(h => `<div class="task-event"><span>${names([h.userId])} · ${esc(h.action)}${h.percent != null ? " · " + h.percent + "%" : ""}</span>
+      ${history.map(h => `<div class="task-event"><span>${names([h.userId])} · ${esc(h.action)}${Number.isInteger(h.percent) ? " · 历史填报 " + h.percent + "%" : ""}</span>
         <time>${new Date(h.createdAt).toLocaleString("zh-CN", { hour12: false })}</time>
-        ${h.content ? `<p>${esc(h.content)}</p>` : ""}${h.id && rights.comment && (h.userId === state().user.id || project?.myRole === "owner") ? `<button class="btn btn-sm" data-delete-comment="${h.id}">删除评论</button>` : ""}</div>`).join("") || '<p>暂无动态</p>'}
+        ${h.content ? `<p>${esc(h.content)}</p>` : ""}
+        ${(h.attachments || []).map(file => `<button class="attachment-row" data-download-comment="${h.id}" data-file="${file.id}">
+          ${App.ICONS.download}<span>${esc(file.name)}</span><small>${App.fmtSize(file.size)}</small>下载</button>`).join("")}
+        ${h.id && rights.comment && (h.userId === state().user.id || project?.myRole === "owner") ? `<button class="btn btn-sm" data-delete-comment="${h.id}">删除评论</button>` : ""}</div>`).join("") || '<p>暂无动态</p>'}
     </section>`;
     const footer = `${rights.edit ? actionButton("edit", "编辑任务") : ""}
       ${rights.review ? actionButton("reject", "退回修改") + actionButton("approve", "确认完成", true) : ""}
@@ -188,7 +216,36 @@ const WorkflowUI = (() => {
       ${rights.directApprove ? actionButton("approve", "直接验收完成", true) : ""}
       ${!rights.review && !rights.directApprove && !rights.addReviewers && !rights.submit ? actionButton("close", "关闭") : ""}`;
     const modal = App.UI.modal({ title: task.title, body, footer, width: "wide", focusBody: true });
-    const commentRequest = App.uid();
+    const message = modal.body.querySelector("[data-message]");
+    const picker = modal.body.querySelector("[data-attachment]");
+    let commentRequest = App.uid();
+    let files = [];
+    function updateControls(busy) {
+      const controls = modal.el.querySelectorAll("button[data-action],button[data-delete-comment],[data-attachment],[data-message]");
+      for (const control of controls) {
+        const otherAction = control.tagName === "BUTTON" && !["attach", "removeAttachment", "comment", "close"].includes(control.dataset.action);
+        control.disabled = busy || (files.length > 0 && otherAction);
+      }
+      if (files.length) modal.body.querySelector('[data-action="comment"]').textContent = busy ? "上传中…" : "发表评论";
+    }
+    function selectFiles(next) {
+      files = next;
+      commentRequest = App.uid();
+      modal.body.querySelector("[data-chosen]").innerHTML = files.map((file, i) => `
+        <div class="attachment-row">${App.ICONS.attachment}<span>${esc(file.name)}</span><small>${App.fmtSize(file.size)}</small>
+          <button class="btn btn-sm" data-action="removeAttachment" data-index="${i}" aria-label="移除 ${esc(file.name)}">移除</button>
+        </div>`).join("");
+      updateControls(false);
+    }
+    message?.addEventListener("input", () => { commentRequest = App.uid(); });
+    picker?.addEventListener("change", () => {
+      if (!picker.files.length) return;
+      const next = files.concat(Array.from(picker.files));
+      picker.value = "";
+      const error = CommentAttachments.validate(next);
+      if (error) return App.UI.toast(error.message, "error");
+      selectFiles(next);
+    });
     const reopen = () => {
       const updated = state().tasks.find(t => t.id === task.id);
       if (updated) taskDetails(updated);
@@ -201,25 +258,39 @@ const WorkflowUI = (() => {
       if (stillOpen) reopen();
     }
     modal.el.addEventListener("click", async event => {
-      const button = event.target.closest("[data-action],[data-delete-comment]");
+      const button = event.target.closest("[data-action],[data-delete-comment],[data-download-comment]");
       if (!button || button.disabled) return;
       const action = button.dataset.action;
+      if (button.dataset.downloadComment) {
+        const item = comments.find(c => c.id === button.dataset.downloadComment);
+        const file = item.attachments.find(f => f.id === button.dataset.file);
+        button.disabled = true;
+        try { await App.API.download(`/api/comments/${item.id}/attachments/${file.id}`, file.name); }
+        catch (err) { App.UI.toast(err.message, "error"); }
+        finally { button.disabled = false; }
+        return;
+      }
       if (action === "close") return modal.close();
+      if (action === "attach") return picker.click();
+      if (action === "removeAttachment") {
+        const index = Number(button.dataset.index);
+        selectFiles(files.filter((_, i) => i !== index));
+        const remaining = modal.body.querySelectorAll('[data-action="removeAttachment"]');
+        (remaining[index] || remaining[index - 1] || modal.body.querySelector('[data-action="attach"]')).focus();
+        return;
+      }
       if (action === "edit") { modal.close(); return openTaskModal(task, { edit: true }); }
-      const message = modal.body.querySelector("[data-message]");
+      if (button.dataset.deleteComment && comments.find(c => c.id === button.dataset.deleteComment)?.attachments?.length) {
+        if (!await App.UI.confirm({ title: "删除评论", text: "确定删除这条评论和全部附件吗？", okText: "删除", danger: true })) return;
+      }
       const content = message?.value.trim();
-      const percent = modal.body.querySelector("[data-percent]");
       const payload = { action, content, expectedRevision: task.revision ?? 0 };
       if (action === "addReviewers") {
         payload.ccIds = selected(modal.body, "ccIds");
         if (!payload.ccIds.length) return App.UI.toast("请选择抄送人", "error");
       }
-      if (percent && ["progress", "submit"].includes(action)) {
-        if (!percent.reportValidity()) return;
-        if (percent.value && percent.value !== percent.defaultValue) payload.percent = percent.valueAsNumber;
-      }
       if (rights.review) payload.submittedAt = task.submittedAt;
-      if (["progress", "comment", "reject"].includes(action) && !content) {
+      if (["progress", "comment", "reject"].includes(action) && !content && !files.length) {
         message.focus();
         App.UI.toast(action === "reject" ? "请填写退回原因" : "请先填写内容", "error");
         return;
@@ -228,12 +299,13 @@ const WorkflowUI = (() => {
         message.focus();
         return App.UI.toast("评论不能超过 2000 字", "error");
       }
-      const controls = modal.el.querySelectorAll("button[data-action],button[data-delete-comment]");
-      controls.forEach(control => control.disabled = true);
+      updateControls(true);
       try {
         if (button.dataset.deleteComment) await App.DB.deleteComment(button.dataset.deleteComment);
-        else if (action === "comment") await App.DB.createComment(task.id, content, commentRequest);
-        else await App.API.post(`/api/tasks/${task.id}/transition`, payload);
+        else if (action === "comment") {
+          await App.DB.createComment(task.id, content, commentRequest, files);
+          App.UI.toast("评论已发布");
+        } else await App.API.post(`/api/tasks/${task.id}/transition`, payload);
         try {
           await refreshDetails();
         } catch {
@@ -244,30 +316,15 @@ const WorkflowUI = (() => {
         if (err.stale) {
           handleConflict(err, modal, reopen);
         } else {
-          if ([403, 409].includes(err.status) && modal.el.isConnected) {
+          if (action !== "comment" && [403, 409].includes(err.status) && modal.el.isConnected) {
             try { await refreshDetails(); } catch { /* 保留输入以便手动重试。 */ }
           }
           App.UI.toast(err.message, "error");
         }
-        controls.forEach(control => control.disabled = false);
+        updateControls(false);
       }
     });
   }
 
-  // Calendar days are inclusive of the deadline, independent of DST.
-  function schedule(task, today = App.todayStr()) {
-    if (task.colId === "col_done") return { index: 6, label: "已完成" };
-    if (task.colId === "col_review") return { index: 5, label: "待验收" };
-    const end = Date.parse(task.dueDate);
-    const start = Date.parse(task.startDate || App.dateStr(new Date(task.createdAt)));
-    const current = Date.parse(today);
-    const day = 86400000;
-    if (current > end) return { index: 4, label: `逾期 ${(current - end) / day} 天` };
-    if (!Number.isFinite(end - start) || end < start) return { index: 7, label: "未排期" };
-    const elapsed = Math.max(0, (current - start) / (end - start + day) * 100);
-    const index = elapsed < 30 ? 0 : elapsed < 60 ? 1 : elapsed < 90 ? 2 : 3;
-    return { index, label: `时间已用 ${Math.floor(elapsed)}%` };
-  }
-
-  return { schedule, names, status, reviewLabel, returnNote, byDeadline, memberIds, personSelect, choose, selected, configureTask, projectHeader, taskDetails, handleConflict, assigneeOptions };
+  return { schedule, timeLabel, names, status, reviewLabel, returnNote, byDeadline, memberIds, personSelect, choose, selected, configureTask, projectHeader, taskDetails, handleConflict, assigneeOptions };
 })();

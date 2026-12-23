@@ -15,6 +15,7 @@ const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || "127.0.0.1";
 const ROOT = process.env.PUBLIC_DIR || path.join(__dirname, "..");
 const FILE_DIR = path.join(DB.dataDir, "files");
+const CommentAttachments = require("../js/attachments");
 
 const db = DB.db;
 const Workflow = require("./workflow");
@@ -64,14 +65,20 @@ function fail(res, code, msg) { json(res, code, { error: msg }); }
 
 function readBody(req, limit = 30 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
+    const tooLarge = () => reject(Object.assign(new Error("上传内容超过大小限制"), { status: 413 }));
+    if (Number(req.headers["content-length"]) > limit) {
+      req.resume();
+      return tooLarge();
+    }
     let size = 0;
     const chunks = [];
     req.on("data", (c) => {
+      if (size > limit) return;
       size += c.length;
-      if (size > limit) { reject(new Error("body 过大")); req.destroy(); return; }
+      if (size > limit) { chunks.length = 0; return tooLarge(); }
       chunks.push(c);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("end", () => { if (size <= limit) resolve(Buffer.concat(chunks)); });
     req.on("error", reject);
   });
 }
@@ -97,7 +104,7 @@ function auth(req, res) {
 function delCascade(projectId) {
   const ids = new Set(db.tasks.filter(t => t.projectId === projectId).map(t => t.id));
   db.timeLogs = db.timeLogs.filter(log => !ids.has(log.taskId));
-  db.comments = db.comments.filter(c => !ids.has(c.taskId));
+  removeComments(c => ids.has(c.taskId));
   for (const file of db.files.filter(f => f.projectId === projectId)) removeFile(file.id);
   ["tasks", "clients", "files", "ideas", "milestones", "events", "canvas", "retros"].forEach((c) => {
     db[c] = db[c].filter((x) => x.projectId !== projectId);
@@ -111,7 +118,7 @@ const routes = [];
 function on(method, pattern, handler) {
   const keys = [];
   const rx = new RegExp("^" + pattern.replace(/:[^/]+/g, (m) => { keys.push(m.slice(1)); return "([^/]+)"; }) + "$");
-  routes.push({ method, rx, keys, handler });
+  routes.push({ method, pattern, rx, keys, handler });
 }
 
 /* ---------- 认证 ---------- */
@@ -360,7 +367,7 @@ on("DELETE", "/api/tasks/:id", (req, res, body, user, [id]) => {
     }
   });
   db.timeLogs = db.timeLogs.filter((l) => l.taskId !== t.id);
-  db.comments = db.comments.filter((c) => c.taskId !== t.id);
+  removeComments(c => c.taskId === t.id);
   ok(res, { ok: true });
 });
 
@@ -502,6 +509,42 @@ on("POST", "/api/ideas/:id/vote", async (req, res, _b, user, m) => {
 });
 
 /* ---------- 评论 ---------- */
+// A single multipart request keeps attachment bytes out of JSON, the database
+// and the project file library. The task permission is rechecked at commit.
+async function readCommentForm(req, user, taskId) {
+  const task = db.tasks.find(t => t.id === taskId);
+  check(task && Workflow.permissions(user, task).comment, "没有权限", 403);
+  check(task.projectId, "只有项目任务支持评论附件");
+  const raw = await readBody(req, CommentAttachments.maxBytes + 64 * 1024);
+  let form;
+  try {
+    form = await new Response(raw, { headers: { "Content-Type": req.headers["content-type"] } }).formData();
+  } catch {
+    check(false, "附件表单无法解析，请重新选择文件");
+  }
+  for (const key of form.keys()) check(["content", "requestId", "attachments"].includes(key), "评论字段无效");
+  check(form.getAll("content").length <= 1 && form.getAll("requestId").length <= 1, "评论字段重复");
+  const content = form.get("content") ?? "";
+  const requestId = form.get("requestId") ?? undefined;
+  check(typeof content === "string" && (requestId === undefined || typeof requestId === "string"), "评论字段无效");
+  const files = form.getAll("attachments");
+  const error = CommentAttachments.validate(files);
+  if (error) check(false, error.message, error.status);
+  req.commentFiles = await Promise.all(files.map(async file => {
+    const bytes = Buffer.from(await file.arrayBuffer());
+    return { name: file.name.trim(), bytes, digest: createHash("sha256").update(bytes).digest("hex") };
+  }));
+  return { content, requestId };
+}
+
+function removeComments(matches) {
+  db.comments = db.comments.filter(comment => {
+    if (!matches(comment)) return true;
+    for (const file of comment.attachments || []) removeFile(file.id);
+    return false;
+  });
+}
+
 on("GET", "/api/tasks/:id/comments", (req, res, _b, user, m) => {
   const t = db.tasks.find((x) => x.id === m[0]);
   if (!t) return fail(res, 404, "任务不存在");
@@ -516,14 +559,28 @@ on("POST", "/api/tasks/:id/comments", async (req, res, body, user, m) => {
   const t = DB.editOne("tasks", m[0]);
   if (!t) return fail(res, 404, "任务不存在");
   if (!Workflow.permissions(user, t).comment) return fail(res, 403, "没有权限");
+  const files = req.commentFiles || [];
+  check(body.attachments === undefined && body.attachment === undefined && body.attachmentId === undefined, "附件格式无效");
+  check(!files.length || t.projectId, "只有项目任务支持评论附件");
   const content = String(body.content || "").trim();
-  if (!content) return fail(res, 400, "评论内容不能为空");
-  const c = createOnce(user, "comment:" + t.id, body, () => {
-    const item = { id: DB.uid("cm_"), taskId: t.id, projectId: t.projectId, userId: user.id, content: content.slice(0, 2000), createdAt: DB.now() };
+  check(content || files.length, "请输入评论或添加附件");
+  check(content.length <= 2000, "评论不能超过 2000 字");
+  const receipt = files.length ? { ...body, attachments: files.map(({ name, digest }) => ({ name, digest })) } : body;
+  const uploads = [];
+  const c = createOnce(user, "comment:" + t.id, receipt, () => {
+    const item = { id: DB.uid("cm_"), taskId: t.id, projectId: t.projectId, userId: user.id, content, createdAt: DB.now() };
+    if (files.length) {
+      item.attachments = files.map(({ name, bytes }) => {
+        const id = DB.uid("att_");
+        uploads.push({ id, bytes });
+        return { id, name, size: bytes.length };
+      });
+    }
     DB.append("comments", item);
-    Workflow.announce(t, user, "新评论", item.content);
+    Workflow.announce(t, user, "新评论", content || `${files.length} 个附件`);
     return item;
-  }, id => db.comments.find(comment => comment.id === id));
+  }, id => db.comments.find(comment => comment.id === id && comment.taskId === t.id));
+  for (const { id, bytes } of uploads) await storeFile(id, bytes);
   const u = DB.findUser(c.userId);
   ok(res, Object.assign({}, c, { user: u ? directoryEntry(u) : null }));
 });
@@ -532,9 +589,26 @@ on("DELETE", "/api/comments/:id", async (req, res, _b, user, m) => {
   if (!c) return fail(res, 404, "评论不存在");
   check(Workflow.permissions(user, taskFor(user, c.taskId)).comment, "没有权限", 403);
   if (c.userId !== user.id && !DB.isProjectAdmin(user, c.projectId)) return fail(res, 403, "没有权限");
-  db.comments = db.comments.filter((x) => x.id !== c.id);
+  removeComments(item => item.id === c.id);
   ok(res, { ok: true });
 });
+
+on("GET", "/api/comments/:id/attachments/:fileId", (req, res, _b, user, [id, fileId]) => {
+  const comment = db.comments.find(c => c.id === id);
+  const file = comment?.attachments?.find(f => f.id === fileId);
+  check(file, "附件不存在", 404);
+  check(DB.canReadTask(user, db.tasks.find(t => t.id === comment.taskId)), "没有权限", 403);
+  downloadFile(res, file);
+});
+
+async function storeFile(id, bytes) {
+  await fs.promises.mkdir(FILE_DIR, { recursive: true, mode: 0o700 });
+  const fp = path.join(FILE_DIR, id + ".bin");
+  const handle = await fs.promises.open(fp, "wx", 0o600);
+  DB.onRollback(() => fs.promises.rm(fp, { force: true }));
+  try { await handle.writeFile(bytes); }
+  finally { await handle.close(); }
+}
 
 function removeFile(id) {
   DB.afterCommit(() => fs.promises.rm(path.join(FILE_DIR, id + ".bin"), { force: true }));
@@ -550,10 +624,8 @@ on("POST", "/api/files", async (req, res, body, user) => {
   if (projectId && !DB.canWriteProject(user, projectId)) return fail(res, 403, "没有权限");
   const buf = Buffer.from(String(data), "base64");
   if (buf.length > 50 * 1024 * 1024) return fail(res, 400, "文件超过 50MB 上限");
-  await fs.promises.mkdir(FILE_DIR, { recursive: true, mode: 0o700 });
   const id = DB.uid("f_");
-  await fs.promises.writeFile(path.join(FILE_DIR, id + ".bin"), buf, { flag: "wx", mode: 0o600 });
-  DB.onRollback(() => fs.promises.rm(path.join(FILE_DIR, id + ".bin"), { force: true }));
+  await storeFile(id, buf);
   const f = { id, userId: user.id, projectId: projectId || null, name: String(name).slice(0, 160), size: buf.length, mime: mime || "application/octet-stream", uploadedBy: user.id, createdAt: DB.now() };
   db.files.push(f);
   ok(res, { id: f.id, projectId: f.projectId, name: f.name, size: f.size, mime: f.mime, uploadedBy: f.uploadedBy, createdAt: f.createdAt });
@@ -570,14 +642,18 @@ on("GET", "/api/files/:id/download", (req, res, _b, user, m) => {
   const f = db.files.find((x) => x.id === m[0]);
   if (!f) return fail(res, 404, "文件不存在");
   if (!DB.canReadItem(user, f)) return fail(res, 403, "没有权限");
+  downloadFile(res, f);
+});
+
+function downloadFile(res, f) {
   const fp = path.join(FILE_DIR, f.id + ".bin");
   if (!fs.existsSync(fp)) return fail(res, 404, "文件已丢失");
   res.writeHead(200, {
     "Content-Type": "application/octet-stream",
-    "Content-Disposition": `attachment; filename="${encodeURIComponent(f.name)}"`,
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, ch => "%" + ch.charCodeAt(0).toString(16))}`,
   });
   fs.createReadStream(fp).on("error", () => res.destroy()).pipe(res);
-});
+}
 
 /* ---------- 通知 ---------- */
 on("GET", "/api/notifications", (req, res, _b, user) => {
@@ -948,10 +1024,14 @@ async function handleApi(req, res, pathname) {
   if (!anonymous && !user) return;
   if (req.method === "GET") return route.handler(req, res, null, user, params);
 
-  const raw = await readBody(req, pathname === "/api/files" ? 70 * 1024 * 1024 : 4 * 1024 * 1024);
   let body;
-  try { body = raw.length ? JSON.parse(raw.toString("utf8")) : {}; }
-  catch { return fail(res, 400, "JSON 解析失败"); }
+  if (route.pattern === "/api/tasks/:id/comments" && /^multipart\/form-data\b/i.test(req.headers["content-type"])) {
+    body = await readCommentForm(req, user, params[0]);
+  } else {
+    const raw = await readBody(req, pathname === "/api/files" ? 70 * 1024 * 1024 : 4 * 1024 * 1024);
+    try { body = raw.length ? JSON.parse(raw.toString("utf8")) : {}; }
+    catch { return fail(res, 400, "JSON 解析失败"); }
+  }
   check(body && typeof body === "object" && !Array.isArray(body), "无效请求");
   validateInput(body);
   // Slow external I/O must not stall unrelated writes. LLM mutations require

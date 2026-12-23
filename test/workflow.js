@@ -30,7 +30,7 @@ async function test() {
   assert.equal(await current(stranger.token), undefined);
   await call(stranger.token, url + "/comments", null, 403);
   await call(partner.token, url + "/comments", { content: "请复核清单" });
-  await call(partner.token, transition, { action: "progress", content: "盘点中", percent: 35 });
+  await call(partner.token, transition, { action: "progress", content: "盘点中" });
   await call(partner.token, transition, { action: "submit" }, 403);
   await call(partner.token, url, { assigneeId: partner.user.id }, 403, "PUT");
   await call(assigner.token, transition, { action: "submit" }, 403);
@@ -42,7 +42,8 @@ async function test() {
   assert(inbox.tasks[0].permissions.edit && inbox.tasks[0].permissions.directApprove);
   assert(!inbox.tasks[0].permissions.remove && !inbox.tasks[0].permissions.assign);
   assert.equal(inbox.comments[0].content, "请复核清单");
-  assert.equal(inbox.tasks[0].percent, 35);
+  assert.equal(inbox.tasks[0].percent, 100);
+  assert.equal(inbox.tasks[0].colId, "col_doing");
   assert(inbox.notifications.length);
   assert.deepEqual(await call(outside.token, "notifications?latest=1"), [{ id: inbox.notifications[0].id }]);
   assert(!(await call(worker.token, "agent/run", { skill: "weekly_report" })).text.includes("旧任务"));
@@ -51,15 +52,16 @@ async function test() {
   await call(outside.token, transition, { action: "submit" }, 403);
   await call(cc.token, "agent/action", { tool: "update_task", args: { taskId: task.id, priority: "low" } });
   await call(assigner.token, url, { colId: "col_done" }, 409, "PUT");
-  await call(worker.token, transition, { action: "progress", content: "初稿", percent: 50 });
+  await call(worker.token, transition, { action: "progress", content: "初稿" });
   assert.equal((await call(worker.token, "reports")).totals.overdue, 1);
   await call(worker.token, transition, { action: "submit", content: "无效输入", percent: 101 }, 400);
   assert.equal((await current(worker.token)).colId, "col_doing");
-  assert.equal((await current(worker.token)).percent, 50);
-  const first = await call(worker.token, transition, { action: "submit", content: "清单待复核", percent: 95 });
-  assert.equal((await current(assigner.token)).percent, 95);
+  assert.equal((await current(worker.token)).progress, "初稿");
+  await call(worker.token, transition, { action: "submit", content: "手填不可用", percent: 95 }, 400);
+  const first = await call(worker.token, transition, { action: "submit", content: "清单待复核" });
+  assert.equal((await current(assigner.token)).percent, 100);
   assert.equal((await current(cc.token)).progress, "清单待复核");
-  assert.equal(first.history.at(-1).percent, 95);
+  assert.equal(first.history.at(-1).percent, undefined);
   assert.equal((await current(assigner.token)).permissions.review, false);
   for (const actor of [cc, outside]) assert.equal((await current(actor.token)).permissions.review, true);
   assert.equal((await call(worker.token, "reports")).totals.overdue, 0);
@@ -71,7 +73,7 @@ async function test() {
   await call(cc.token, transition, { action: "reject" }, 400);
   await call(cc.token, transition, { action: "reject", content: "补充材料" });
   assert.equal((await current(worker.token)).history.at(-1).content, "补充材料");
-  const second = await call(owner, transition, { action: "submit", content: "材料已补齐", percent: 100 });
+  const second = await call(owner, transition, { action: "submit", content: "材料已补齐" });
   await call(outside.token, transition, { action: "approve", submittedAt: first.submittedAt }, 409);
   assert.equal((await current(assigner.token)).colId, "col_review");
   const approve = () => fetch(base + "/api/" + transition, {
@@ -102,7 +104,7 @@ async function test() {
   assert.equal(saved.colId, "col_done");
   assert.equal(saved.percent, 100);
   assert.equal(saved.progress, "材料已补齐");
-  assert.deepEqual(saved.history.filter(h => h.action === "提交验收").map(h => h.percent), [95, 100]);
+  assert.deepEqual(saved.history.filter(h => h.action === "提交验收").map(h => h.content), ["清单待复核", "材料已补齐"]);
   assert.equal(saved.confirmedBy, outside.user.id);
   assert.equal(saved.history.filter(h => h.action === "验收通过").length, 1);
   assert.deepEqual(JSON.parse(await fs.readFile(legacyPath)), legacy);

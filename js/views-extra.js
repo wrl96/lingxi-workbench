@@ -628,12 +628,7 @@ const filesView = {
       const file = App.DB.state.files.find(x => x.id === b.dataset.dl);
       if (!file) return;
       try {
-        const data = await App.API.get(`/api/files/${file.id}/download`, "blob");
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(data);
-        a.download = file.name;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+        await App.API.download(`/api/files/${file.id}/download`, file.name);
       } catch (err) { App.UI.toast(err.message, "error"); }
     }));
     el.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {

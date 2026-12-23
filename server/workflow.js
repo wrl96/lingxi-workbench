@@ -3,6 +3,7 @@
 const DB = require("./db");
 const { db, uid, now } = DB;
 const Mail = require("./mail");
+const taskSchedule = require("../js/schedule");
 
 function check(condition, message, status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status });
@@ -146,7 +147,9 @@ function permissions(user, task, reviewers = reviewerIds(task)) {
 
 function present(user, task) {
   const reviewers = reviewerIds(task);
-  return { ...task, reviewerIds: reviewers, permissions: permissions(user, task, reviewers) };
+  // Legacy manual percentages remain in storage and past history only.
+  const percent = taskSchedule(task, DB.dayStr()).percent;
+  return { ...task, percent, reviewerIds: reviewers, permissions: permissions(user, task, reviewers) };
 }
 
 function participants(task) {
@@ -162,9 +165,8 @@ function announce(task, user, title, message = "") {
   }
 }
 
-function record(task, user, action, content = "", percent) {
+function record(task, user, action, content = "") {
   const event = { userId: user.id, action, content, createdAt: now() };
-  if (percent != null) event.percent = percent;
   task.history.push(event);
 }
 
@@ -297,10 +299,7 @@ function transition(user, task, body) {
   const reportsProgress = action === "progress" || action === "submit";
   if (reportsProgress) {
     if (action === "progress") check(content, "请填写进展");
-    if (body.percent != null) {
-      check(Number.isInteger(body.percent) && body.percent >= 0 && body.percent <= 100, "请输入 0 至 100 的整数进度");
-      task.percent = body.percent;
-    }
+    check(body.percent === undefined, "时间进度已改为自动计算，请刷新页面后重试");
     if (content) task.progress = content;
   } else if (body.submittedAt != null) {
     check(body.submittedAt === task.submittedAt, "任务已重新提交，请查看最新内容后再验收", 409);
@@ -320,7 +319,7 @@ function transition(user, task, body) {
     task.submittedBy = null;
   }
   touch(task);
-  record(task, user, labels[action], content, reportsProgress ? task.percent : null);
+  record(task, user, labels[action], content);
   announce(task, user, labels[action], content);
   return task;
 }
