@@ -46,14 +46,14 @@ function makeFrontCtx(token) {
       const p = String(url).startsWith("http") ? new URL(url).pathname + new URL(url).search : String(url);
       return fetch(BASE + p, opts);
     },
-    URL: globalThis.URL, Blob: globalThis.Blob, AbortSignal,
+    URL: globalThis.URL, Blob: globalThis.Blob, FormData, File, AbortSignal,
   };
   ctx.window = ctx;
   ctx.window.addEventListener = () => {};
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   if (token) ctx.localStorage.setItem("lingxi-token", token);
-  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/workflow.js", "js/views-modal.js", "js/views.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
+  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/attachments.js", "js/workflow.js", "js/views-modal.js", "js/views.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
     vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8"), ctx, { filename: f }));
 
   // DOM stub（足够支撑 render/bind 不抛错）
@@ -126,6 +126,11 @@ function makeFrontCtx(token) {
   ok(t2.completedAt, "updateTask 完成状态由服务端写入");
   const cm = await App.DB.createComment(t.id, "这是端到端评论");
   ok(App.DB.state.comments.some((c) => c.id === cm.id), "createComment 成功");
+  const attached = await App.DB.createComment(t.id, "交付", App.uid(), [new File(["表格"], "清单.csv"), new File(["测试内容"], "验收.txt")]);
+  const file = attached.attachments[1];
+  const blob = await App.API.get(`/api/comments/${attached.id}/attachments/${file.id}`, "blob");
+  ok(file.name === "验收.txt" && await blob.text() === "测试内容", "多附件评论上传并下载指定原文件");
+  await App.DB.deleteComment(attached.id);
 
   // 多用户视角：第二用户能看到项目任务（协同数据可见）
   const reg2 = await api("POST", "/api/auth/register", { username: "buddy", password: "pass1234", displayName: "伙伴" });

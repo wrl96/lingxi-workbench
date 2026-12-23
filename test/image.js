@@ -13,4 +13,5 @@ assert.deepEqual(fs.readdirSync("server/data"), []);
 require("pg");
 require("nodemailer");
 assert.equal(typeof require("./js/schedule"), "function");
+assert.equal(typeof require("./js/attachments").validate, "function");
 console.log("应用镜像通过运行身份、文件与依赖检查");

@@ -195,12 +195,19 @@ const WorkflowUI = (() => {
       ${task.subtasks.length ? `<h3>子任务</h3>${task.subtasks.map(s => `<p>${s.done ? "已完成" : "未完成"} · ${esc(s.title)}</p>`).join("")}` : ""}
       <h3>${task.colId === "col_done" ? "最后填报" : "最新进展"}</h3><p>${esc(task.progress || "暂无进展")}</p>
       ${rights.comment ? `<textarea class="textarea" rows="2" data-message maxlength="4000" aria-label="任务反馈" placeholder="${prompt}"></textarea>
-        <div class="task-feedback">${actionButton("comment", "发表评论")}
-        ${rights.progress ? actionButton("progress", "更新进展") : ""}</div>` : ""}
+        <input type="file" data-attachment multiple hidden>
+        <div class="pending-attachments" data-chosen aria-live="polite"></div>
+        <div class="task-feedback">
+          <button class="btn" data-action="attach">${App.ICONS.attachment}添加附件</button>
+          <div class="flex gap-8 flex-wrap">${rights.progress ? actionButton("progress", "更新进展") : ""}${actionButton("comment", "发表评论", true)}</div>
+        </div>` : ""}
       <h3>任务动态</h3>
       ${history.map(h => `<div class="task-event"><span>${names([h.userId])} · ${esc(h.action)}${Number.isInteger(h.percent) ? " · 历史填报 " + h.percent + "%" : ""}</span>
         <time>${new Date(h.createdAt).toLocaleString("zh-CN", { hour12: false })}</time>
-        ${h.content ? `<p>${esc(h.content)}</p>` : ""}${h.id && rights.comment && (h.userId === state().user.id || project?.myRole === "owner") ? `<button class="btn btn-sm" data-delete-comment="${h.id}">删除评论</button>` : ""}</div>`).join("") || '<p>暂无动态</p>'}
+        ${h.content ? `<p>${esc(h.content)}</p>` : ""}
+        ${(h.attachments || []).map(file => `<button class="attachment-row" data-download-comment="${h.id}" data-file="${file.id}">
+          ${App.ICONS.download}<span>${esc(file.name)}</span><small>${App.fmtSize(file.size)}</small>下载</button>`).join("")}
+        ${h.id && rights.comment && (h.userId === state().user.id || project?.myRole === "owner") ? `<button class="btn btn-sm" data-delete-comment="${h.id}">删除评论</button>` : ""}</div>`).join("") || '<p>暂无动态</p>'}
     </section>`;
     const footer = `${rights.edit ? actionButton("edit", "编辑任务") : ""}
       ${rights.review ? actionButton("reject", "退回修改") + actionButton("approve", "确认完成", true) : ""}
@@ -209,7 +216,36 @@ const WorkflowUI = (() => {
       ${rights.directApprove ? actionButton("approve", "直接验收完成", true) : ""}
       ${!rights.review && !rights.directApprove && !rights.addReviewers && !rights.submit ? actionButton("close", "关闭") : ""}`;
     const modal = App.UI.modal({ title: task.title, body, footer, width: "wide", focusBody: true });
-    const commentRequest = App.uid();
+    const message = modal.body.querySelector("[data-message]");
+    const picker = modal.body.querySelector("[data-attachment]");
+    let commentRequest = App.uid();
+    let files = [];
+    function updateControls(busy) {
+      const controls = modal.el.querySelectorAll("button[data-action],button[data-delete-comment],[data-attachment],[data-message]");
+      for (const control of controls) {
+        const otherAction = control.tagName === "BUTTON" && !["attach", "removeAttachment", "comment", "close"].includes(control.dataset.action);
+        control.disabled = busy || (files.length > 0 && otherAction);
+      }
+      if (files.length) modal.body.querySelector('[data-action="comment"]').textContent = busy ? "上传中…" : "发表评论";
+    }
+    function selectFiles(next) {
+      files = next;
+      commentRequest = App.uid();
+      modal.body.querySelector("[data-chosen]").innerHTML = files.map((file, i) => `
+        <div class="attachment-row">${App.ICONS.attachment}<span>${esc(file.name)}</span><small>${App.fmtSize(file.size)}</small>
+          <button class="btn btn-sm" data-action="removeAttachment" data-index="${i}" aria-label="移除 ${esc(file.name)}">移除</button>
+        </div>`).join("");
+      updateControls(false);
+    }
+    message?.addEventListener("input", () => { commentRequest = App.uid(); });
+    picker?.addEventListener("change", () => {
+      if (!picker.files.length) return;
+      const next = files.concat(Array.from(picker.files));
+      picker.value = "";
+      const error = CommentAttachments.validate(next);
+      if (error) return App.UI.toast(error.message, "error");
+      selectFiles(next);
+    });
     const reopen = () => {
       const updated = state().tasks.find(t => t.id === task.id);
       if (updated) taskDetails(updated);
@@ -222,12 +258,31 @@ const WorkflowUI = (() => {
       if (stillOpen) reopen();
     }
     modal.el.addEventListener("click", async event => {
-      const button = event.target.closest("[data-action],[data-delete-comment]");
+      const button = event.target.closest("[data-action],[data-delete-comment],[data-download-comment]");
       if (!button || button.disabled) return;
       const action = button.dataset.action;
+      if (button.dataset.downloadComment) {
+        const item = comments.find(c => c.id === button.dataset.downloadComment);
+        const file = item.attachments.find(f => f.id === button.dataset.file);
+        button.disabled = true;
+        try { await App.API.download(`/api/comments/${item.id}/attachments/${file.id}`, file.name); }
+        catch (err) { App.UI.toast(err.message, "error"); }
+        finally { button.disabled = false; }
+        return;
+      }
       if (action === "close") return modal.close();
+      if (action === "attach") return picker.click();
+      if (action === "removeAttachment") {
+        const index = Number(button.dataset.index);
+        selectFiles(files.filter((_, i) => i !== index));
+        const remaining = modal.body.querySelectorAll('[data-action="removeAttachment"]');
+        (remaining[index] || remaining[index - 1] || modal.body.querySelector('[data-action="attach"]')).focus();
+        return;
+      }
       if (action === "edit") { modal.close(); return openTaskModal(task, { edit: true }); }
-      const message = modal.body.querySelector("[data-message]");
+      if (button.dataset.deleteComment && comments.find(c => c.id === button.dataset.deleteComment)?.attachments?.length) {
+        if (!await App.UI.confirm({ title: "删除评论", text: "确定删除这条评论和全部附件吗？", okText: "删除", danger: true })) return;
+      }
       const content = message?.value.trim();
       const payload = { action, content, expectedRevision: task.revision ?? 0 };
       if (action === "addReviewers") {
@@ -235,7 +290,7 @@ const WorkflowUI = (() => {
         if (!payload.ccIds.length) return App.UI.toast("请选择抄送人", "error");
       }
       if (rights.review) payload.submittedAt = task.submittedAt;
-      if (["progress", "comment", "reject"].includes(action) && !content) {
+      if (["progress", "comment", "reject"].includes(action) && !content && !files.length) {
         message.focus();
         App.UI.toast(action === "reject" ? "请填写退回原因" : "请先填写内容", "error");
         return;
@@ -244,12 +299,13 @@ const WorkflowUI = (() => {
         message.focus();
         return App.UI.toast("评论不能超过 2000 字", "error");
       }
-      const controls = modal.el.querySelectorAll("button[data-action],button[data-delete-comment]");
-      controls.forEach(control => control.disabled = true);
+      updateControls(true);
       try {
         if (button.dataset.deleteComment) await App.DB.deleteComment(button.dataset.deleteComment);
-        else if (action === "comment") await App.DB.createComment(task.id, content, commentRequest);
-        else await App.API.post(`/api/tasks/${task.id}/transition`, payload);
+        else if (action === "comment") {
+          await App.DB.createComment(task.id, content, commentRequest, files);
+          App.UI.toast("评论已发布");
+        } else await App.API.post(`/api/tasks/${task.id}/transition`, payload);
         try {
           await refreshDetails();
         } catch {
@@ -260,12 +316,12 @@ const WorkflowUI = (() => {
         if (err.stale) {
           handleConflict(err, modal, reopen);
         } else {
-          if ([403, 409].includes(err.status) && modal.el.isConnected) {
+          if (action !== "comment" && [403, 409].includes(err.status) && modal.el.isConnected) {
             try { await refreshDetails(); } catch { /* 保留输入以便手动重试。 */ }
           }
           App.UI.toast(err.message, "error");
         }
-        controls.forEach(control => control.disabled = false);
+        updateControls(false);
       }
     });
   }

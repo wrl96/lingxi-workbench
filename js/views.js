@@ -604,7 +604,7 @@ const tasksView = {
     if (delBtn) {
       delBtn.addEventListener("click", async () => {
         const n = this.selected.size;
-        const ok = await App.UI.confirm({ title: "批量删除", text: `确定删除选中的 ${n} 个任务吗？关联评论/时间记录将一并删除。`, okText: "删除", danger: true });
+        const ok = await App.UI.confirm({ title: "批量删除", text: `确定删除选中的 ${n} 个任务吗？关联评论、附件和时间记录将一并删除。`, okText: "删除", danger: true });
         if (!ok) return;
         await runBatch("删除", App.DB.deleteTask);
       });

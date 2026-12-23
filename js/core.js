@@ -102,13 +102,14 @@ const API = (() => {
 
   async function request(method, path, body, format) {
     const collaborative = /^\/api\/(bootstrap|tasks|projects|comments)(\/|$|\?)/.test(path);
+    const multipart = typeof FormData !== "undefined" && body instanceof FormData;
     let res;
     try {
       res = await fetch(path, {
         method,
-        headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: collaborative ? globalThis.AbortSignal?.timeout?.(30000) : undefined,
+        headers: { ...(multipart ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: "Bearer " + token } : {}) },
+        body: multipart ? body : JSON.stringify(body),
+        signal: collaborative ? globalThis.AbortSignal?.timeout?.(multipart || format === "blob" ? 120000 : 30000) : undefined,
       });
     } catch (error) {
       if (!collaborative) throw error;
@@ -127,7 +128,7 @@ const API = (() => {
         token = null;
         location.replace(location.pathname);
       }
-      const err = new Error((data && data.error) || `请求失败(${res.status})`);
+      const err = new Error(data?.error || (res.status === 413 ? "上传内容超过大小限制" : `请求失败(${res.status})`));
       err.status = res.status;
       err.stale = data?.stale === true;
       throw err;
@@ -138,12 +139,25 @@ const API = (() => {
   const post = (p, b) => request("POST", p, b || {});
   const put = (p, b) => request("PUT", p, b || {});
   const del = (p, body) => request("DELETE", p, body);
+  async function download(path, name) {
+    const data = await get(path, "blob");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(data);
+    a.download = name;
+    a.hidden = true;
+    document.body.appendChild(a);
+    try { a.click(); }
+    finally {
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    }
+  }
 
   return {
     get token() { return token; },
     setToken(t) { token = t; if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); },
     clearToken() { token = null; localStorage.removeItem(TOKEN_KEY); },
-    request, get, post, put, del,
+    request, get, post, put, del, download,
   };
 })();
 
@@ -261,8 +275,15 @@ const DB = (() => {
   };
 
   /* ---- 评论 ---- */
-  const createComment = async (taskId, content, requestId) => {
-    const d = await API.post(`/api/tasks/${taskId}/comments`, { content, requestId });
+  const createComment = async (taskId, content, requestId, files = []) => {
+    let body = { content, requestId };
+    if (files.length) {
+      body = new FormData();
+      body.set("content", content || "");
+      if (requestId) body.set("requestId", requestId);
+      for (const file of files) body.append("attachments", file);
+    }
+    const d = await API.post(`/api/tasks/${taskId}/comments`, body);
     upsert("comments", d);
     return d;
   };

@@ -245,7 +245,7 @@ function openTaskModal(task, opts = {}) {
   m.foot.querySelector("[data-cancel]").addEventListener("click", () => m.close());
   if (task?.permissions.remove) {
     m.foot.querySelector("[data-del]").addEventListener("click", async () => {
-      const ok = await App.UI.confirm({ title: "删除任务", text: `确定删除「${task.title}」吗？相关的时间记录和评论会一并删除。`, okText: "删除", danger: true });
+      const ok = await App.UI.confirm({ title: "删除任务", text: `确定删除「${task.title}」吗？相关的时间记录、评论和附件会一并删除。`, okText: "删除", danger: true });
       if (!ok) return;
       try { await App.DB.deleteTask(task.id, task.revision ?? 0); }
       catch (err) { return onFailure(err); }
