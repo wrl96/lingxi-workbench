@@ -55,7 +55,7 @@ async function run() {
             await call(actor.token, route + "/comments", { content, requestId: randomUUID() });
           } else {
             await call(actor.token, route + "/transition", { action: "progress", content,
-              percent: n % 101, expectedRevision: task.revision });
+              expectedRevision: task.revision });
           }
           writes.set(task.id, content);
           break;

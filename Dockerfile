@@ -10,6 +10,7 @@ COPY LICENSE ./
 COPY index.html ./public/
 COPY css/*.css ./public/css/
 COPY js/*.js ./public/js/
+COPY js/schedule.js ./js/
 COPY server/agent.js server/db.js server/mail.js server/server.js \
      server/storage.js server/workflow.js server/schema.sql ./server/
 

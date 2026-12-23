@@ -53,7 +53,7 @@ function makeFrontCtx(token) {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   if (token) ctx.localStorage.setItem("lingxi-token", token);
-  ["js/icons.js", "js/core.js", "js/ui.js", "js/workflow.js", "js/views-modal.js", "js/views.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
+  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/workflow.js", "js/views-modal.js", "js/views.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
     vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8"), ctx, { filename: f }));
 
   // DOM stub（足够支撑 render/bind 不抛错）
@@ -101,6 +101,14 @@ function makeFrontCtx(token) {
   ok(schedule({ ...plan, colId: "col_review" }, "2026-05-11").index === 5, "待验收不重复计为逾期");
   ok(schedule({ ...plan, colId: "col_done" }, "2026-05-11").index === 6, "已完成分组优先");
   ok(schedule({ ...plan, dueDate: "" }, "2026-05-11").index === 7, "未排期分组");
+  for (const [date, percent] of [["04-30", 0], ["05-01", 0], ["05-04", 30], ["05-07", 60], ["05-10", 90], ["05-11", 100]]) {
+    ok(schedule({ ...plan, percent: 37 }, "2026-" + date).percent === percent, "时间进度由排期决定 " + date);
+  }
+  const oneDay = { ...plan, startDate: plan.dueDate };
+  ok(schedule(oneDay, plan.dueDate).percent === 0 && schedule(oneDay, "2026-05-11").percent === 100, "同日起止没有除零或提前逾期");
+  ok(schedule({ ...plan, dueDate: "" }, "2026-05-11").percent === null, "未排期不推断百分比");
+  ok(schedule({ ...plan, colId: "col_review" }, "2026-05-11").percent === 100, "时间用完仍需验收");
+  ok(schedule({ ...plan, dueDate: "2026-05-05" }, "2026-05-04").percent === 60, "排期改变后即时重算");
   ok([{}, plan, { dueDate: "2026-05-09" }].sort(byDeadline)[1] === plan, "按截止日期排序，未排期置后");
   const revision = { colId: "col_doing", history: [{ action: "退回修改", content: "旧意见" },
     { action: "退回修改", content: "补充凭证" }, { action: "更新进展" }] };

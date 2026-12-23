@@ -191,11 +191,11 @@ test("两个编辑者从相同版本保存，保留先提交的结果并明确�
 
 test("旧进展不能覆盖新进展，过期的交付内容不能送去验收", async () => {
   const { task, transition, current } = await setup("并发进度");
-  await call(partner.token, transition, { action: "progress", content: "已到货", percent: 80, ...version(task) });
+  await call(partner.token, transition, { action: "progress", content: "已到货", ...version(task) });
   for (const action of ["progress", "submit"]) {
-    await call(worker.token, transition, { action, content: "旧盘点", percent: 20, ...version(task) }, 409);
+    await call(worker.token, transition, { action, content: "旧盘点", ...version(task) }, 409);
   }
-  assert.equal((await current()).percent, 80);
+  assert.equal((await current()).progress, "已到货");
   const submitted = await call(worker.token, transition, { action: "submit", ...version(await current()) });
   const responses = await Promise.all(Array.from({ length: 12 }, (_, i) => request(i % 2 ? copy.token : viewer.token, transition,
     { action: i % 2 ? "approve" : "reject", content: "复核", submittedAt: submitted.submittedAt, ...version(submitted) })));
@@ -259,7 +259,7 @@ test("日期异常、非法进度和不完整请求均不会写入或发通知",
   for (const dueDate of ["2028-02-30", "2028-01-31", "2028-13-01"]) {
     await put(dispatcher, taskPath, { title: "错误日期", dueDate }, 400);
   }
-  for (const percent of [-1, 100.1, 10.5, "12"]) {
+  for (const percent of [-1, 100.1, 10.5, "12", 55, 100]) {
     await call(worker.token, transition, { action: "progress", percent, content: "未生效" }, 400);
   }
   const partial = await fetch(base + "/api/" + transition, {

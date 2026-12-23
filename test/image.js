@@ -12,4 +12,5 @@ for (const file of [".env", ".git", "server/_apitest.js", "server/secret.key"]) 
 assert.deepEqual(fs.readdirSync("server/data"), []);
 require("pg");
 require("nodemailer");
+assert.equal(typeof require("./js/schedule"), "function");
 console.log("应用镜像通过运行身份、文件与依赖检查");
