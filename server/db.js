@@ -131,18 +131,23 @@ function verifyToken(token) {
 function findUser(id) { return db.users.find((u) => u.id === id); }
 function findUserByName(name) { return db.users.find((u) => u.username === String(name).toLowerCase()); }
 
-function projectMemberRole(userId, projectId) {
-  const m = db.projectMembers.find((x) => x.projectId === projectId && x.userId === userId);
-  return m ? m.role : null;
-}
+const projectMember = (userId, projectId) => db.projectMembers.find(m => m.projectId === projectId && m.userId === userId);
+// Older projects stored an exclusive copy as a viewer. An owner or editor
+// can also receive a copy without losing their original role.
+const isProjectCopy = m => m?.role === "viewer" || m?.isCc === true;
+const projectMemberRole = (userId, projectId) => projectMember(userId, projectId)?.role ?? null;
+const projectStatus = id => db.projects.find(p => p.id === id)?.status || "active";
+const projectOpen = id => !id || projectStatus(id) === "active";
 function canReadProject(user, projectId) {
   return Boolean(projectId && projectMemberRole(user.id, projectId));
 }
 function canWriteProject(user, projectId) {
-  return ["owner", "editor"].includes(projectMemberRole(user.id, projectId));
+  const member = projectMember(user.id, projectId);
+  return Boolean(member && projectOpen(projectId) && (["owner", "editor"].includes(member.role) || isProjectCopy(member)));
 }
 function isProjectAdmin(user, projectId) {
-  return projectMemberRole(user.id, projectId) === "owner";
+  const member = projectMember(user.id, projectId);
+  return member?.role === "owner" || isProjectCopy(member);
 }
 function canEditItem(user, item) {
   return item.projectId ? canWriteProject(user, item.projectId) : item.userId === user.id;
@@ -173,6 +178,6 @@ function visibleItems(user, collection) {
 
 module.exports = {
   ...storage, initialize, uid, now, dayStr, hashPassword, verifyPassword, makeSalt, signToken, verifyToken,
-  findUser, findUserByName, projectMemberRole, canReadProject, canWriteProject, isProjectAdmin,
+  findUser, findUserByName, projectMember, projectMemberRole, projectStatus, projectOpen, isProjectCopy, canReadProject, canWriteProject, isProjectAdmin,
   canReadItem, canEditItem, canReadTask, visibleProjectIds, visibleTasks, visibleItems,
 };

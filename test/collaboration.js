@@ -243,7 +243,7 @@ test("仅抄送一个任务的项目成员，在其他任务中没有验收权�
   const other = await call(copy.token, "tasks", { ...create, ccIds: [], title: "团队新任务" });
   await call(copy.token, "tasks/" + other.id + "/comments", { content: "正常评论" });
   await call(copy.token, "tasks/" + other.id + "/transition", { action: "approve" }, 403);
-  await call(viewer.token, "import-csv", { projectId: project.id, csv: "标题\n不可导入" }, 403);
+  assert.equal((await call(viewer.token, "import-csv", { projectId: project.id, csv: "标题\n可导入" })).created, 1);
   await call(outsider.token, comments, null, 403);
   await call(outsider.token, projectPath + "/members", null, 403);
   await call(viewer.token, "agent/action", { tool: "update_task", args: { taskId: other.id, priority: "high" } });

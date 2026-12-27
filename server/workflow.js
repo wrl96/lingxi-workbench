@@ -46,9 +46,7 @@ function dates(start, end) {
   check(!start || !end || start <= end, "预计结束日期不能早于开始日期");
 }
 
-// A project copy can also be the owner or an editor. Older viewer rows
-// already carry the copy role without an explicit flag.
-const isCopy = member => member.role === "viewer" || member.isCc === true;
+const isCopy = DB.isProjectCopy;
 
 function updateMembers(project, owner, team, copies) {
   const editors = people(team).filter(id => id !== owner);
@@ -75,7 +73,7 @@ function updateMembers(project, owner, team, copies) {
     const old = previous.find(m => m.userId === userId);
     if (!old || old.role !== role || isCopy(old) !== isCc) {
       const label = { owner: "项目负责人", editor: "团队成员", viewer: "项目抄送人" }[role];
-      notify(userId, isCc ? "项目抄送" : "新项目邀请", `「${project.name}」· ${label}${isCc ? "，可编辑和验收任务" : ""}`, "#/projects");
+      notify(userId, isCc ? "项目抄送" : "新项目邀请", `「${project.name}」· ${label}${isCc ? "，可管理项目和验收任务" : ""}`, "#/tasks/proj:" + project.id);
     }
   }
 }
@@ -86,16 +84,80 @@ function projectRoster(projectId) {
   return { memberIds: ids("editor"), ccIds: members.filter(isCopy).map(m => m.userId) };
 }
 
+function presentProject(user, project) {
+  const member = DB.projectMember(user.id, project.id);
+  const manager = DB.isProjectAdmin(user, project.id);
+  const status = project.status || "active";
+  const active = status === "active";
+  return { ...project, status, myRole: member?.role ?? null, permissions: {
+    edit: manager && active, remove: manager && active, createTask: DB.canWriteProject(user, project.id),
+    close: manager && (active || status === "review"),
+    reopen: manager && (status === "closed" || (status === "archived" && !project.acceptance)),
+    submit: active && member?.role === "owner",
+    review: status === "review" && isCopy(member),
+  } };
+}
+
+function requireProjectEdit(user, project, body) {
+  check(project && presentProject(user, project).permissions.edit, "当前身份或项目状态不允许修改", 403);
+  checkRevision(project, body);
+}
+
+function transitionProject(user, project, body) {
+  check(project && DB.canReadProject(user, project.id), "项目不存在或无权访问", 403);
+  const { permissions } = presentProject(user, project);
+  const { action } = body;
+  const labels = { close: "关闭项目", reopen: "重新打开项目", submit: "提交总验收", approve: "总验收通过并存档", reject: "总验收退回" };
+  check(typeof action === "string" && Object.hasOwn(labels, action), "项目操作无效");
+  check(["approve", "reject"].includes(action) ? permissions.review : permissions[action], "当前身份或项目状态不允许此操作", 403);
+  check(Number.isInteger(body.expectedRevision), "请使用最新项目版本", 409);
+  checkRevision(project, body);
+  const content = String(body.content ?? "").trim();
+  check(content.length <= 2000, "意见不能超过 2000 字");
+  const entry = { action, userId: user.id, createdAt: now(), content };
+  if (action === "close") {
+    // Keep a pending submission intact while paused.
+    project.status = "closed";
+  } else if (action === "reopen") {
+    project.status = project.submission ? "review" : "active";
+  } else if (action === "reject") {
+    check(content, "请填写退回原因");
+    project.status = "active";
+    project.submission = null;
+  } else {
+    const tasks = db.tasks.filter(t => t.projectId === project.id);
+    check(tasks.length > 0, "项目还没有任务", 409);
+    check(tasks.every(t => t.colId === "col_done"), "请先完成全部任务的验收", 409);
+    check(projectRoster(project.id).ccIds.length > 0, "请先设置项目抄送人", 409);
+    entry.taskCount = tasks.length;
+    if (action === "submit") {
+      project.status = "review";
+      project.submission = entry;
+    } else {
+      check(project.submission, "项目尚未提交总验收", 409);
+      project.status = "archived";
+      project.acceptance = entry;
+    }
+  }
+  (project.history ||= []).push(entry);
+  touch(project);
+  for (const m of db.projectMembers) {
+    if (m.projectId !== project.id || m.userId === user.id) continue;
+    notify(m.userId, labels[action], `${user.displayName} · ${project.name}${content ? " · " + content.slice(0, 140) : ""}`,
+      "#/tasks/proj:" + project.id);
+  }
+  return presentProject(user, project);
+}
+
 function saveProject(user, body, current) {
-  if (current) check(DB.isProjectAdmin(user, current.id), "仅项目负责人可以编辑项目", 403);
-  if (current) checkRevision(current, body);
+  if (current) requireProjectEdit(user, current, body);
+  check(body.status === undefined || body.status === "active", "请通过项目操作变更状态", 409);
   const project = current || { id: uid("p_"), createdAt: now(), ownerId: user.id, status: "active" };
   project.name = String(body.name ?? project.name ?? "").trim().slice(0, 60);
   check(project.name, "项目名称必填");
   project.desc = String(body.desc ?? project.desc ?? "").slice(0, 10000);
   project.color = body.color ?? project.color ?? "#4f6bff";
   check(/^#[\da-f]{6}$/i.test(project.color), "项目颜色无效");
-  if (["active", "archived"].includes(body.status)) project.status = body.status;
   project.startDate = body.startDate ?? project.startDate ?? "";
   project.endDate = body.endDate ?? project.endDate ?? "";
   dates(project.startDate, project.endDate);
@@ -105,10 +167,10 @@ function saveProject(user, body, current) {
   if (!current && owner !== user.id) team.push(user.id);
   updateMembers(project, owner, team, body.ccIds ?? roster.ccIds);
   if (!current) db.projects.push(project);
-  return { ...project, myRole: DB.projectMemberRole(user.id, project.id) };
+  return presentProject(user, project);
 }
 
-const isActive = task => !["col_review", "col_done"].includes(task.colId);
+const isActive = task => !["col_review", "col_done"].includes(task.colId) && DB.projectOpen(task.projectId);
 
 function reviewerIds(task) {
   if (!task.projectId) return [];
@@ -122,15 +184,19 @@ function reviewerIds(task) {
 function permissions(user, task, reviewers = reviewerIds(task)) {
   const id = user.id;
   const project = task.projectId;
+  if (!DB.projectOpen(project)) {
+    return { edit: false, assign: false, remove: false, comment: false, progress: false, submit: false,
+      review: false, directApprove: false, addReviewers: false, reopen: false };
+  }
   const role = project && DB.projectMemberRole(id, project);
-  const owner = role === "owner";
+  const manager = Boolean(project && DB.isProjectAdmin(user, project));
   const dispatch = id === task.dispatcherId;
-  const allowed = project ? owner || role === "editor" : dispatch;
-  const manages = allowed && (dispatch || owner);
+  const allowed = project ? manager || role === "editor" : dispatch;
+  const manages = allowed && (dispatch || manager);
   const copy = reviewers.includes(id);
   const active = isActive(task);
   const pending = task.colId === "col_review";
-  const execute = owner || task.assigneeId === id;
+  const execute = manager || task.assigneeId === id;
   const edit = (manages && active) || (copy && (active || pending));
   return {
     edit,
@@ -142,6 +208,7 @@ function permissions(user, task, reviewers = reviewerIds(task)) {
     review: copy && pending,
     directApprove: copy && active,
     addReviewers: Boolean(project && manages && pending && !reviewers.length),
+    reopen: manager && task.colId === "col_done",
   };
 }
 
@@ -149,7 +216,8 @@ function present(user, task) {
   const reviewers = reviewerIds(task);
   // Legacy manual percentages remain in storage and past history only.
   const percent = taskSchedule(task, DB.dayStr()).percent;
-  return { ...task, percent, reviewerIds: reviewers, permissions: permissions(user, task, reviewers) };
+  return { ...task, percent, projectStatus: task.projectId ? DB.projectStatus(task.projectId) : null,
+    reviewerIds: reviewers, permissions: permissions(user, task, reviewers) };
 }
 
 function participants(task) {
@@ -220,14 +288,15 @@ function saveTask(user, body, current) {
   task.dueDate = body.dueDate ?? task.dueDate ?? "";
   task.startDate = body.startDate ?? task.startDate ?? (task.dueDate && task.dueDate < DB.dayStr() ? task.dueDate : DB.dayStr());
   dates(task.startDate, task.dueDate);
-  task.assigneeId = body.assigneeId || task.assigneeId || user.id;
+  const copyOnly = projectId && DB.projectMemberRole(user.id, projectId) === "viewer";
+  task.assigneeId = body.assigneeId || task.assigneeId || (copyOnly ? db.projects.find(p => p.id === projectId)?.ownerId : user.id);
   task.collaboratorIds = people(body.collaboratorIds ?? task.collaboratorIds ?? []).filter(id => id !== task.assigneeId);
   task.ccIds = people(body.ccIds ?? task.ccIds ?? []);
   if (projectId) {
     task.dispatcherId = body.dispatcherId || current?.dispatcherId || body.assigneeId ||
       db.projects.find(p => p.id === projectId)?.ownerId;
     const actors = [task.assigneeId, task.dispatcherId, ...task.collaboratorIds];
-    check(actors.every(id => DB.canWriteProject({ id }, projectId)), "派发人、责任人和协同人必须是项目执行成员");
+    check(actors.every(id => ["owner", "editor"].includes(DB.projectMemberRole(id, projectId))), "派发人、责任人和协同人必须是项目执行成员");
     if (task.colId === "col_review") check(reviewerIds(task).length, "待验收任务必须保留抄送人", 409);
   } else {
     task.dispatcherId = user.id;
@@ -276,10 +345,10 @@ function transition(user, task, body) {
   const rights = permissions(user, task, reviewers);
   const action = body.action;
   const content = String(body.content || "").trim().slice(0, 4000);
-  const labels = { progress: "更新进展", submit: "提交验收", approve: "验收通过", reject: "退回修改", addReviewers: "补选抄送人" };
+  const labels = { progress: "更新进展", submit: "提交验收", approve: "验收通过", reject: "退回修改", addReviewers: "补选抄送人", reopen: "重新打开任务" };
   check(typeof action === "string" && Object.hasOwn(labels, action), "操作无效");
   const allowed = { progress: rights.progress, submit: rights.submit, approve: rights.review || rights.directApprove,
-    reject: rights.review, addReviewers: rights.addReviewers };
+    reject: rights.review, addReviewers: rights.addReviewers, reopen: rights.reopen };
   if (action === "submit" && task.projectId && isActive(task)) {
     check(reviewers.length, "请先在任务或项目中选择抄送人", 409);
   }
@@ -312,8 +381,15 @@ function transition(user, task, body) {
     task.colId = "col_done";
     task.completedAt = now();
     task.confirmedBy = user.id;
-  } else if (action === "reject") {
-    check(content, "请填写退回原因");
+  } else if (action === "reject" || action === "reopen") {
+    if (action === "reject") check(content, "请填写退回原因");
+    if (action === "reopen") {
+      const actors = [task.assigneeId, task.dispatcherId, ...task.collaboratorIds];
+      check(actors.every(id => ["owner", "editor"].includes(DB.projectMemberRole(id, task.projectId))),
+        "请先将原派发人、责任人和协同人加回项目", 409);
+      task.completedAt = null;
+      task.confirmedBy = null;
+    }
     task.colId = "col_doing";
     task.submittedAt = null;
     task.submittedBy = null;
@@ -324,4 +400,5 @@ function transition(user, task, body) {
   return task;
 }
 
-module.exports = { isActive, isCopy, check, checkRevision, touch, notify, projectRoster, saveProject, updateMembers, saveTask, present, permissions, transition, announce };
+module.exports = { isActive, isCopy, check, checkRevision, touch, notify, projectRoster, presentProject, requireProjectEdit,
+  saveProject, transitionProject, updateMembers, saveTask, present, permissions, transition, announce };
