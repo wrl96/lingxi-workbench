@@ -43,7 +43,8 @@
 ## 特性
 
 - 🇨🇳 **全中文界面**：从菜单到提示语，原生中文，无翻译腔。
-- **项目协作**支持设置负责人、成员、抄送人和项目起止日期。点击项目即可按截止日期查看任务。
+- **项目协作**可按负责人分组，再按项目状态筛选。点击项目可按截止日期查看任务。项目负责人和项目抄送人都能管理项目、调整成员、变更负责人和管理任务。编辑已验收任务前需重新打开任务。
+- **项目关闭与总验收**关闭后项目暂停，重新打开后回到原阶段。项目至少有一项任务且全部验收通过后，由项目负责人提交总验收。任一项目抄送人可写明原因退回，或确认验收并存档。存档后只读保留项目记录、任务、评论及附件。
 - **任务派发**默认由指定的任务责任人担任派发人，未指定时取项目负责人。派发人可独立改选，也可以抄送自己。
 - **任务验收**仅限任务和项目的抄送人，任意一人确认即可。抄送人可以编辑未完成的任务、评论、直接验收完成，也可以退回已提交的任务并说明原因。没有抄送人时需先补选才能提交。
 - **修改密码**在「设置 → 个人」中输入当前密码和两遍新密码。改密后所有设备都需要重新登录。
@@ -134,7 +135,7 @@ npm start
 | 模块 | 入口路径 | 代码位置 | 详细描述 |
 | ---- | -------- | -------- | -------- |
 | 🏠 我的工作台 | `?v=dashboard` | `js/views.js` | 个人总览页。展示今日任务（到期 / 逾期 / 进行中）、本周专注时长、目标进度概览、最近笔记与项目动态，打开即知「今天该干嘛」。 |
-| 📁 项目 | `?v=projects` | `js/views.js` | 项目卡片显示进度、状态和颜色。项目负责人可编辑、归档、删除项目，调整团队成员和项目抄送人。 |
+| 📁 项目 | `#/projects` | `js/views.js`、`js/project-workflow.js` | 按负责人分组、按状态筛选、关闭与重开、总验收和只读存档。 |
 | ✅ 任务 | `?v=tasks` | `js/views.js` | 任务中心。列表视图与表格视图（表格支持批量编辑）双模式；字段含标题、所属项目、派发人、责任人、协同人、抄送人、优先级（高 / 中 / 低）、标签、开始 / 截止日期、子任务、前置依赖、归属里程碑、描述；支持筛选与搜索。 |
 | 🗂 看板 | `?v=kanban` | `js/views.js` | 可按责任人、派发人、协同人、抄送和待我验收筛选，按排期自动分组。 |
 
@@ -240,6 +241,7 @@ npm run test:image
 | ---- | ---- | ---- |
 | GET / POST | `/api/projects` | 项目列表 / 新建项目 |
 | PUT / DELETE | `/api/projects/:id` | 更新 / 删除项目（删除级联任务、成员等） |
+| POST | `/api/projects/:id/transition` | `action` 可取 close / reopen / submit / approve / reject。必传 `expectedRevision`，退回时须填写 `content` |
 | GET / POST | `/api/projects/:id/members` | 成员列表 / 邀请成员 |
 | DELETE | `/api/projects/:id/members/:userId` | 移除成员 |
 
@@ -251,7 +253,7 @@ npm run test:image
 | PUT / DELETE | `/api/columns/:id` | 更新 / 删除列 |
 | GET / POST | `/api/tasks` | 任务列表 / 新建任务 |
 | PUT / DELETE | `/api/tasks/:id` | 更新 / 删除任务 |
-| POST | `/api/tasks/:id/transition` | progress / submit / approve / reject |
+| POST | `/api/tasks/:id/transition` | progress / submit / approve / reject / addReviewers / reopen |
 | GET / POST | `/api/timeLogs` | 工时日志列表 / 记录工时 |
 | DELETE | `/api/timeLogs/:id` | 删除工时记录 |
 

@@ -11,7 +11,7 @@ function openTaskModal(task, opts = {}) {
   if (task?.projectId && !opts.edit) return WorkflowUI.taskDetails(task);
 
   const colOptions = S.columns.map((c) => ({ value: c.id, label: c.name }));
-  const projOptions = [{ value: "", label: "无项目" }].concat(S.projects.filter(p => p.myRole !== "viewer" || task?.projectId === p.id).map((p) => ({ value: p.id, label: p.name })));
+  const projOptions = [{ value: "", label: "无项目" }].concat(S.projects.filter(p => p.permissions.createTask || task?.projectId === p.id).map((p) => ({ value: p.id, label: p.name })));
   const taskOnly = task?.projectId && !task.permissions.assign;
   if (taskOnly) projOptions.push({ value: task.projectId, label: "单项任务抄送" });
   const priOptions = [
@@ -270,10 +270,7 @@ function openProjectModal(proj) {
   const body = `
     <div class="field"><label>项目名称 <span class="req">*</span></label><input class="input" name="name" aria-label="项目名称" required maxlength="60" value="${escapeHtml(proj ? proj.name : "")}" placeholder="例如：新店开业筹备"></div>
     <div class="field"><label>项目描述</label><textarea class="textarea" name="desc" rows="3" placeholder="这个项目要达成什么？">${escapeHtml(proj ? proj.desc || "" : "")}</textarea></div>
-    <div class="form-grid">
-      <div class="field"><label>项目颜色</label>${App.UI.colorDotsHtml("color", App.PROJ_COLORS, proj ? proj.color : App.PROJ_COLORS[0])}</div>
-      <div class="field"><label>状态</label>${App.UI.selectHtml("status", [{ value: "active", label: "进行中" }, { value: "archived", label: "已归档" }], proj ? proj.status : "active")}</div>
-    </div>
+    <div class="field"><label>项目颜色</label>${App.UI.colorDotsHtml("color", App.PROJ_COLORS, proj ? proj.color : App.PROJ_COLORS[0])}</div>
     <div class="form-grid date-pair">
       <div class="field"><label>开始日期 <span class="req">*</span></label><input class="input" type="date" name="startDate" aria-label="开始日期" required value="${escapeHtml(proj?.startDate || App.todayStr())}"></div>
       <div class="field"><label>预计结束日期 <span class="req">*</span></label><input class="input" type="date" name="endDate" aria-label="预计结束日期" required value="${escapeHtml(proj?.endDate || "")}"></div>
@@ -281,10 +278,10 @@ function openProjectModal(proj) {
     <div class="field"><label>项目负责人</label>${WorkflowUI.personSelect("ownerId", S.allUsers, owner)}</div>
     <div class="field"><label>团队成员</label>${WorkflowUI.choose("memberIds", S.allUsers, editors)}</div>
     <div class="field"><label>项目抄送人</label>${WorkflowUI.choose("ccIds", S.allUsers, copies)}
-      <div class="hint">抄送人可以编辑、评论和直接验收本项目的所有任务，也可以选择你自己。</div></div>`;
+      <div class="hint">项目抄送人可管理和删除项目，并负责总验收。</div></div>`;
 
   const footer = `
-    ${!isNew ? `<button class="btn btn-danger" data-del style="margin-right:auto">${App.ICONS.trash}删除项目</button>` : ""}
+    ${proj?.permissions.remove ? `<button class="btn btn-danger" data-del style="margin-right:auto">${App.ICONS.trash}删除项目</button>` : ""}
     <button class="btn" data-cancel>取消</button>
     <button class="btn btn-primary" data-save>${App.ICONS.check}保存</button>`;
 
@@ -292,7 +289,7 @@ function openProjectModal(proj) {
   const requestId = App.uid();
   const onFailure = err => WorkflowUI.handleConflict(err, m, () => {
     const latest = S.projects.find(p => p.id === proj?.id);
-    if (latest?.myRole === "owner") openProjectModal(latest);
+    if (latest?.permissions.edit) openProjectModal(latest);
   });
 
   m.body.querySelectorAll("[data-colorpicker=color] .color-dot").forEach((dot) => {
@@ -321,7 +318,7 @@ function openProjectModal(proj) {
     const name = m.body.querySelector("[name=name]").value.trim();
     if (!name) { App.UI.toast("请填写项目名称", "error"); return; }
     const color = m.body.querySelector("[data-colorpicker=color] .color-dot.sel")?.dataset.color || App.PROJ_COLORS[0];
-    const data = { name, desc: m.body.querySelector("[name=desc]").value.trim(), color, status: m.body.querySelector("[name=status]").value };
+    const data = { name, desc: m.body.querySelector("[name=desc]").value.trim(), color };
     try {
       data.startDate = m.body.querySelector("[name=startDate]").value;
       data.endDate = m.body.querySelector("[name=endDate]").value;
@@ -335,6 +332,7 @@ function openProjectModal(proj) {
       try { await App.DB.bootstrap(); }
       catch { return App.UI.toast("项目已保存，请刷新页面查看成员信息", "error"); }
       if (isNew) App.Router.go("tasks", "proj:" + saved.id);
+      else if (!S.projects.some(p => p.id === proj.id)) App.Router.go("projects");
       App.UI.toast(isNew ? "项目已创建" : "项目已更新");
       App.render();
     } catch (e) { onFailure(e); }
@@ -346,7 +344,7 @@ function openProjectModal(proj) {
     try { await save(); } finally { button.disabled = false; }
   });
   m.foot.querySelector("[data-cancel]").addEventListener("click", () => m.close());
-  if (!isNew) {
+  if (proj?.permissions.remove) {
     m.foot.querySelector("[data-del]").addEventListener("click", async () => {
       const cnt = S.tasks.filter((t) => t.projectId === proj.id).length;
       const ok = await App.UI.confirm({
@@ -359,6 +357,7 @@ function openProjectModal(proj) {
       catch (err) { return onFailure(err); }
       m.close();
       App.UI.toast("项目已删除");
+      App.Router.go("projects");
       App.render();
     });
   }

@@ -6,10 +6,29 @@
 
 /* ================= 新弹窗 ================= */
 
+function resourceProjects(item) {
+  return App.DB.state.projects
+    .filter(p => p.status === "active" || p.id === item?.projectId)
+    .map(p => ({ value: p.id, label: p.name }));
+}
+function resourceLocked(item) {
+  return !!item?.projectId && !App.DB.state.projects.some(p => p.id === item.projectId && p.status === "active");
+}
+function resourceActions(item) {
+  if (resourceLocked(item)) return `<button class="row-btn" data-edit aria-label="查看">${App.ICONS.search}</button>`;
+  return `<button class="row-btn" data-edit aria-label="编辑">${App.ICONS.edit}</button><button class="row-btn danger" data-del aria-label="删除">${App.ICONS.trash}</button>`;
+}
+function showReadOnlyResource(title, body) {
+  const modal = App.UI.modal({ title, body, footer: '<button class="btn" data-close>关闭</button>', width: "wide" });
+  modal.body.querySelectorAll("textarea,input").forEach(el => el.readOnly = true);
+  modal.body.querySelectorAll("select,button").forEach(el => el.disabled = true);
+  modal.body.querySelectorAll("[data-type]:not(.active),[data-rtype]:not(.active)").forEach(el => el.hidden = true);
+  modal.foot.querySelector("[data-close]").addEventListener("click", () => modal.close());
+}
+
 function openClientModal(c) {
-  const S = App.DB.state;
   const isNew = !c;
-  const projOptions = [{ value: "", label: "个人客户" }].concat(S.projects.map((p) => ({ value: p.id, label: p.name })));
+  const projOptions = [{ value: "", label: "个人客户" }].concat(resourceProjects(c));
   const body = `
     <div class="field"><label>客户 / 联系人名称 <span class="req">*</span></label><input class="input" name="title" value="${escapeHtml(c ? c.title : "")}" placeholder="例如：某某公司 / 张老师"></div>
     <div class="form-grid">
@@ -20,6 +39,7 @@ function openClientModal(c) {
     </div>
     <div class="field"><label>备注</label><textarea class="textarea" name="desc" rows="3" placeholder="合作背景、偏好等">${escapeHtml(c ? c.desc || "" : "")}</textarea></div>`;
   const footer = `${!isNew ? `<button class="btn btn-danger" data-del style="margin-right:auto">${App.ICONS.trash}删除</button>` : ""}<button class="btn" data-cancel>取消</button><button class="btn btn-primary" data-save>${App.ICONS.check}保存</button>`;
+  if (resourceLocked(c)) return showReadOnlyResource("查看客户", body);
   const m = App.UI.modal({ title: isNew ? "新建客户" : "编辑客户", body, footer });
   const save = async () => {
     const title = m.body.querySelector("[name=title]").value.trim();
@@ -41,9 +61,8 @@ function openClientModal(c) {
 }
 
 function openIdeaModal(idea, defaults = {}) {
-  const S = App.DB.state;
   const isNew = !idea;
-  const projOptions = [{ value: "", label: "个人想法" }].concat(S.projects.map((p) => ({ value: p.id, label: p.name })));
+  const projOptions = [{ value: "", label: "个人想法" }].concat(resourceProjects(idea));
   const body = `
     <div class="field"><label>想法标题 <span class="req">*</span></label><input class="input" name="title" value="${escapeHtml(idea ? idea.title : "")}" placeholder="一个好主意…"></div>
     <div class="field"><label>想法描述</label><textarea class="textarea" name="desc" rows="4" placeholder="背景、价值、预期效果">${escapeHtml(idea ? idea.desc || "" : "")}</textarea></div>
@@ -52,6 +71,7 @@ function openIdeaModal(idea, defaults = {}) {
       <div class="field"><label>状态</label>${App.UI.selectHtml("status", [{ value: "new", label: "新想法" }, { value: "doing", label: "评估中" }, { value: "adopted", label: "已采纳" }, { value: "closed", label: "已关闭" }], idea ? idea.status || "new" : "new")}</div>
     </div>`;
   const footer = `${!isNew ? `<button class="btn btn-danger" data-del style="margin-right:auto">${App.ICONS.trash}删除</button>` : ""}<button class="btn" data-cancel>取消</button><button class="btn btn-primary" data-save>${App.ICONS.check}保存</button>`;
+  if (resourceLocked(idea)) return showReadOnlyResource("查看想法", body);
   const m = App.UI.modal({ title: isNew ? "提出想法" : "编辑想法", body, footer });
   const save = async () => {
     const title = m.body.querySelector("[name=title]").value.trim();
@@ -72,9 +92,8 @@ function openIdeaModal(idea, defaults = {}) {
 }
 
 function openCanvasModal(cv) {
-  const S = App.DB.state;
   const isNew = !cv;
-  const projOptions = S.projects.map((p) => ({ value: p.id, label: p.name }));
+  const projOptions = resourceProjects(cv);
   const type = cv ? cv.type : "swot";
   const cells = App.CANVAS_TYPES[type].cells;
   const cellHtml = Object.keys(cells).map((k) => `
@@ -91,6 +110,7 @@ function openCanvasModal(cv) {
     </div>
     <div data-cells>${cellHtml}</div>`;
   const footer = `${!isNew ? `<button class="btn btn-danger" data-del style="margin-right:auto">${App.ICONS.trash}删除</button>` : ""}<button class="btn" data-cancel>取消</button><button class="btn btn-primary" data-save>${App.ICONS.check}保存</button>`;
+  if (resourceLocked(cv)) return showReadOnlyResource("查看画布", body);
   const m = App.UI.modal({ title: isNew ? "新建画布" : "编辑画布", body, footer, width: "wide" });
   let curType = type;
   m.body.querySelectorAll("[data-type]").forEach((chip) => chip.addEventListener("click", () => {
@@ -123,10 +143,20 @@ function openCanvasModal(cv) {
   });
 }
 
+async function deleteMilestone(ms, modal) {
+  const ok = await App.UI.confirm({ title: "删除里程碑", text: `确定删除「${ms.title}」吗？`, okText: "删除", danger: true });
+  if (!ok) return;
+  try {
+    await App.DB.milestones.remove(ms.id);
+    modal?.close();
+    App.UI.toast("已删除");
+    App.render();
+  } catch (e) { App.UI.toast(e.message, "error"); }
+}
+
 function openMilestoneModal(ms, defaults = {}) {
-  const S = App.DB.state;
   const isNew = !ms;
-  const projOptions = S.projects.map((p) => ({ value: p.id, label: p.name }));
+  const projOptions = resourceProjects(ms);
   const body = `
     <div class="field"><label>里程碑名称 <span class="req">*</span></label><input class="input" name="title" value="${escapeHtml(ms ? ms.title : "")}" placeholder="例如：v1.0 发布"></div>
     <div class="field"><label>描述</label><input class="input" name="desc" value="${escapeHtml(ms ? ms.desc || "" : "")}" placeholder="这个里程碑意味着什么"></div>
@@ -137,6 +167,7 @@ function openMilestoneModal(ms, defaults = {}) {
       <div class="field"><label>目标日期</label><input class="input" type="date" name="endDate" value="${escapeHtml(ms ? ms.endDate || "" : "")}"></div>
     </div>`;
   const footer = `${!isNew ? `<button class="btn btn-danger" data-del style="margin-right:auto">${App.ICONS.trash}删除</button>` : ""}<button class="btn" data-cancel>取消</button><button class="btn btn-primary" data-save>${App.ICONS.check}保存</button>`;
+  if (resourceLocked(ms)) return showReadOnlyResource("查看里程碑", body);
   const m = App.UI.modal({ title: isNew ? "新建里程碑" : "编辑里程碑", body, footer });
   m.body.querySelectorAll("[data-colorpicker=mcolor] .color-dot").forEach((dot) => dot.addEventListener("click", () => {
     m.body.querySelectorAll("[data-colorpicker=mcolor] .color-dot").forEach((x) => x.classList.remove("sel"));
@@ -155,17 +186,12 @@ function openMilestoneModal(ms, defaults = {}) {
   };
   m.foot.querySelector("[data-save]").addEventListener("click", save);
   m.foot.querySelector("[data-cancel]").addEventListener("click", () => m.close());
-  if (!isNew) m.foot.querySelector("[data-del]").addEventListener("click", async () => {
-    const ok = await App.UI.confirm({ title: "删除里程碑", text: `确定删除「${ms.title}」吗？`, okText: "删除", danger: true });
-    if (!ok) return;
-    await App.DB.milestones.remove(ms.id); m.close(); App.UI.toast("已删除"); App.render();
-  });
+  if (!isNew) m.foot.querySelector("[data-del]").addEventListener("click", () => deleteMilestone(ms, m));
 }
 
 function openEventModal(ev, defaults = {}) {
-  const S = App.DB.state;
   const isNew = !ev;
-  const projOptions = [{ value: "", label: "个人日程" }].concat(S.projects.map((p) => ({ value: p.id, label: p.name })));
+  const projOptions = [{ value: "", label: "个人日程" }].concat(resourceProjects(ev));
   const body = `
     <div class="field"><label>事件标题 <span class="req">*</span></label><input class="input" name="title" value="${escapeHtml(ev ? ev.title : "")}" placeholder="例如：版本评审会"></div>
     <div class="form-grid">
@@ -174,6 +200,7 @@ function openEventModal(ev, defaults = {}) {
     </div>
     <div class="field"><label>描述</label><textarea class="textarea" name="desc" rows="3">${escapeHtml(ev ? ev.desc || "" : "")}</textarea></div>`;
   const footer = `${!isNew ? `<button class="btn btn-danger" data-del style="margin-right:auto">${App.ICONS.trash}删除</button>` : ""}<button class="btn" data-cancel>取消</button><button class="btn btn-primary" data-save>${App.ICONS.check}保存</button>`;
+  if (resourceLocked(ev)) return showReadOnlyResource("查看日程", body);
   const m = App.UI.modal({ title: isNew ? "新建日程" : "编辑日程", body, footer, width: "narrow" });
   const save = async () => {
     const title = m.body.querySelector("[name=title]").value.trim();
@@ -377,7 +404,7 @@ const clientsView = {
             <div class="li-title ellipsis" style="font-size:14.5px">${escapeHtml(c.title)}</div>
             <div class="li-sub">${escapeHtml(c.org || "未填组织")}</div>
           </div>
-          <div class="row-actions"><button class="row-btn" data-edit>${App.ICONS.edit}</button><button class="row-btn danger" data-del>${App.ICONS.trash}</button></div>
+          <div class="row-actions">${resourceActions(c)}</div>
         </div>
         ${c.email || c.phone ? `<div class="small muted mt-12">${c.email ? escapeHtml(c.email) : ""}${c.email && c.phone ? " · " : ""}${c.phone ? escapeHtml(c.phone) : ""}</div>` : ""}
         ${c.desc ? `<div class="small muted mt-4" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${escapeHtml(c.desc)}</div>` : ""}
@@ -396,7 +423,7 @@ const clientsView = {
     el.querySelectorAll("[data-client]").forEach((card) => {
       const c = App.DB.state.clients.find((x) => x.id === card.dataset.client);
       card.querySelector("[data-edit]").addEventListener("click", (e) => { e.stopPropagation(); openClientModal(c); });
-      card.querySelector("[data-del]").addEventListener("click", (e) => {
+      card.querySelector("[data-del]")?.addEventListener("click", (e) => {
         e.stopPropagation();
         App.UI.confirm({ title: "删除客户", text: `确定删除「${c.title}」吗？`, okText: "删除", danger: true }).then((okk) => {
           if (!okk) return;
@@ -422,7 +449,7 @@ const ideasView = {
       return `
       <div class="card card-hover" style="padding:18px 20px;display:flex;gap:14px">
         <div style="display:flex;flex-direction:column;align-items:center;gap:4px;min-width:52px">
-          <button class="btn btn-sm ${mine ? "btn-primary" : ""}" data-vote="${it.id}" title="投票">${App.ICONS.heart}</button>
+          <button class="btn btn-sm ${mine ? "btn-primary" : ""}" data-vote="${it.id}" ${resourceLocked(it) ? "disabled" : ""} title="投票">${App.ICONS.heart}</button>
           <span class="small mono" style="font-weight:700">${votes}</span>
         </div>
         <div class="flex-1" style="min-width:0">
@@ -433,7 +460,7 @@ const ideasView = {
           ${it.desc ? `<div class="small muted mt-4" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${escapeHtml(it.desc)}</div>` : ""}
           <div class="flex mt-12">
             ${p ? `<span class="tag tag-gray">${escapeHtml(p.name)}</span>` : ""}
-            <div class="right row-actions" style="display:flex"><button class="row-btn" data-edit>${App.ICONS.edit}</button><button class="row-btn danger" data-del>${App.ICONS.trash}</button></div>
+            <div class="right row-actions" style="display:flex">${resourceActions(it)}</div>
           </div>
         </div>
       </div>`;
@@ -451,7 +478,6 @@ const ideasView = {
       try { await App.DB.voteIdea(b.dataset.vote); App.render(); } catch (e) { App.UI.toast(e.message, "error"); }
     }));
     el.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => {
-      const it = App.DB.state.ideas.find((x) => x.id === b.closest("[data-vote]") ? b.closest("[data-vote]").dataset.vote : null);
       const card = b.closest(".card");
       const voteBtn = card.querySelector("[data-vote]");
       const idea = App.DB.state.ideas.find((x) => x.id === voteBtn.dataset.vote);
@@ -485,7 +511,7 @@ const canvasView = {
             <div class="li-title" style="font-size:14.5px">${type.label}</div>
             <div class="li-sub">${p ? escapeHtml(p.name) : "未关联项目"} · ${fill}/${Object.keys(type.cells).length} 格已填写</div>
           </div>
-          <div class="row-actions"><button class="row-btn" data-edit>${App.ICONS.edit}</button><button class="row-btn danger" data-del>${App.ICONS.trash}</button></div>
+          <div class="row-actions">${resourceActions(cv)}</div>
         </div>
         <div class="progress mt-12"><i style="width:${Math.round(fill / Object.keys(type.cells).length * 100)}%"></i></div>
       </div>`;
@@ -502,7 +528,7 @@ const canvasView = {
     el.querySelectorAll("[data-canvas]").forEach((card) => {
       const cv = App.DB.state.canvas.find((x) => x.id === card.dataset.canvas);
       card.querySelector("[data-edit]").addEventListener("click", (e) => { e.stopPropagation(); openCanvasModal(cv); });
-      card.querySelector("[data-del]").addEventListener("click", (e) => {
+      card.querySelector("[data-del]")?.addEventListener("click", (e) => {
         e.stopPropagation();
         App.UI.confirm({ title: "删除画布", text: "确定删除这张画布吗？", okText: "删除", danger: true }).then((okk) => {
           if (!okk) return;
@@ -542,7 +568,7 @@ const milestonesView = {
           ${tasks.length ? `<div class="flex gap-8 mt-8"><div class="progress flex-1" style="max-width:180px"><i style="width:${prog}%"></i></div><span class="small muted mono">${done}/${tasks.length}</span></div>` : ""}
           ${tasks.length ? `<div class="flex gap-8 flex-wrap mt-8">${tasks.slice(0, 6).map((t) => `<span class="tag ${t.colId === "col_done" ? "tag-success" : "tag-gray"}" data-opentask="${t.id}">${escapeHtml(t.title.length > 10 ? t.title.slice(0, 10) + "…" : t.title)}</span>`).join("")}${tasks.length > 6 ? `<span class="tag tag-primary">+${tasks.length - 6}</span>` : ""}</div>` : ""}
         </div>
-        <div class="row-actions" style="padding-top:6px"><button class="row-btn" data-edit>${App.ICONS.edit}</button><button class="row-btn danger" data-del>${App.ICONS.trash}</button></div>
+        <div class="row-actions" style="padding-top:6px">${resourceActions(ms)}</div>
       </div>`;
     }).join("");
     return `
@@ -562,11 +588,7 @@ const milestonesView = {
     el.querySelectorAll("[data-ms]").forEach((row) => {
       const ms = App.DB.state.milestones.find((x) => x.id === row.dataset.ms);
       row.querySelector("[data-edit]").addEventListener("click", () => openMilestoneModal(ms));
-      row.querySelector("[data-del]").addEventListener("click", async () => {
-        const ok = await App.UI.confirm({ title: "删除里程碑", text: `确定删除「${ms.title}」吗？`, okText: "删除", danger: true });
-        if (!ok) return;
-        await App.DB.milestones.remove(ms.id); App.UI.toast("已删除"); App.render();
-      });
+      row.querySelector("[data-del]")?.addEventListener("click", () => deleteMilestone(ms));
     });
   },
 };
@@ -587,7 +609,7 @@ const filesView = {
           <div class="li-sub">${App.fmtSize(f.size)} · ${uploaderName(f.uploadedBy)} · ${App.fmtDate(App.dateStr(new Date(f.createdAt)))}${p ? " · " + escapeHtml(p.name) : ""}</div>
         </div>
         <button class="btn btn-sm" data-dl="${f.id}">${App.ICONS.download}下载</button>
-        <button class="row-btn danger" data-del="${f.id}">${App.ICONS.trash}</button>
+        ${resourceLocked(f) ? "" : `<button class="row-btn danger" data-del="${f.id}">${App.ICONS.trash}</button>`}
       </div>`;
     }).join("");
     return `
@@ -690,9 +712,8 @@ const RETRO_TYPES = {
 };
 
 function openRetroModal(rt, defaults = {}) {
-  const S = App.DB.state;
   const isNew = !rt;
-  const projOptions = S.projects.map((p) => ({ value: p.id, label: p.name }));
+  const projOptions = resourceProjects(rt);
   const type = rt ? (rt.type || "kpt") : "kpt";
   const items = (rt && rt.items) || {};
   const textareaFor = (i) => (items["c" + (i + 1)] || []).join("\n");
@@ -711,6 +732,7 @@ function openRetroModal(rt, defaults = {}) {
     </div>
     <div data-rcols style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">${colsHtml}</div>`;
   const footer = `${!isNew ? `<button class="btn btn-danger" data-del style="margin-right:auto">${App.ICONS.trash}删除</button>` : ""}<button class="btn" data-cancel>取消</button><button class="btn btn-primary" data-save>${App.ICONS.check}保存</button>`;
+  if (resourceLocked(rt)) return showReadOnlyResource("查看复盘", body);
   const m = App.UI.modal({ title: isNew ? "新建复盘" : "编辑复盘", body, footer, width: "wide" });
   let curType = type;
   m.body.querySelectorAll("[data-rtype]").forEach((chip) => chip.addEventListener("click", () => {
@@ -762,7 +784,7 @@ const retrosView = {
             <div class="li-title ellipsis">${escapeHtml(rt.title)}</div>
             <div class="li-sub">${p ? escapeHtml(p.name) : "未关联项目"} · ${t.label} · ${total} 条</div>
           </div>
-          <div class="row-actions"><button class="row-btn" data-edit>${App.ICONS.edit}</button><button class="row-btn danger" data-del>${App.ICONS.trash}</button></div>
+          <div class="row-actions">${resourceActions(rt)}</div>
         </div>
         <div class="grid mt-12" style="grid-template-columns:1fr 1fr 1fr;gap:8px">
           ${t.cols.map((c, i) => {
@@ -787,7 +809,7 @@ const retrosView = {
     el.querySelectorAll("[data-retro]").forEach((card) => {
       const rt = App.DB.state.retros.find((x) => x.id === card.dataset.retro);
       card.querySelector("[data-edit]").addEventListener("click", (e) => { e.stopPropagation(); openRetroModal(rt); });
-      card.querySelector("[data-del]").addEventListener("click", (e) => {
+      card.querySelector("[data-del]")?.addEventListener("click", (e) => {
         e.stopPropagation();
         App.UI.confirm({ title: "删除复盘", text: `确定删除「${rt.title}」吗？`, okText: "删除", danger: true }).then(async (okk) => {
           if (!okk) return;

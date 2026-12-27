@@ -209,8 +209,8 @@ on("POST", "/api/import", async (req, res, body, user) => {
 
 /* ---------- 引导数据（一次拉取可见数据） ---------- */
 function projectsFor(user) {
-  const roles = new Map(db.projectMembers.filter(m => m.userId === user.id).map(m => [m.projectId, m.role]));
-  return db.projects.filter(p => roles.has(p.id)).map(p => ({ ...p, myRole: roles.get(p.id) }));
+  const ids = new Set(DB.visibleProjectIds(user));
+  return db.projects.filter(p => ids.has(p.id)).map(p => Workflow.presentProject(user, p));
 }
 
 on("GET", "/api/bootstrap", (req, res, _b, user) => {
@@ -255,11 +255,15 @@ on("PUT", "/api/projects/:id", (req, res, body, user, [id]) => {
   check(project, "项目不存在", 404);
   ok(res, Workflow.saveProject(user, body, project));
 });
+on("POST", "/api/projects/:id/transition", (req, res, body, user, [id]) => {
+  const project = DB.editOne("projects", id);
+  ok(res, Workflow.transitionProject(user, project, body));
+});
 
 on("DELETE", "/api/projects/:id", async (req, res, body, user, m) => {
   const p = db.projects.find((x) => x.id === m[0]);
   if (!p) return fail(res, 404, "项目不存在");
-  if (!DB.isProjectAdmin(user, p.id)) return fail(res, 403, "仅项目负责人可删除");
+  check(Workflow.presentProject(user, p).permissions.remove, "当前身份或项目状态不允许删除", 403);
   Workflow.checkRevision(p, body);
   db.projects = db.projects.filter((x) => x.id !== p.id);
   delCascade(p.id);
@@ -281,8 +285,7 @@ on("GET", "/api/projects/:id/members", (req, res, _b, user, m) => {
 on("POST", "/api/projects/:id/members", async (req, res, body, user, m) => {
   const p = db.projects.find((x) => x.id === m[0]);
   if (!p) return fail(res, 404, "项目不存在");
-  if (!DB.isProjectAdmin(user, p.id)) return fail(res, 403, "仅项目负责人可管理成员");
-  Workflow.checkRevision(p, body);
+  Workflow.requireProjectEdit(user, p, body);
   const { userId, role } = body;
   check(["editor", "viewer", "owner"].includes(role), "角色无效");
   const roster = Workflow.projectRoster(p.id);
@@ -296,8 +299,7 @@ on("POST", "/api/projects/:id/members", async (req, res, body, user, m) => {
 });
 on("DELETE", "/api/projects/:id/members/:userId", (req, res, body, user, [id, member]) => {
   const p = db.projects.find(x => x.id === id);
-  check(p && DB.isProjectAdmin(user, id), "仅项目负责人可管理成员", 403);
-  Workflow.checkRevision(p, body);
+  Workflow.requireProjectEdit(user, p, body);
   check(member !== p.ownerId, "请先转移项目负责人");
   const roster = Workflow.projectRoster(id);
   Workflow.updateMembers(p, p.ownerId, roster.memberIds.filter(x => x !== member), roster.ccIds.filter(x => x !== member));
@@ -355,16 +357,20 @@ on("POST", "/api/tasks/:id/transition", (req, res, body, user, [id]) => {
   const task = Workflow.transition(user, taskFor(user, id), body);
   ok(res, Workflow.present(user, task));
 });
+function checkLinkedTasks(tasks) {
+  check(tasks.every(t => !t.projectId || Workflow.isActive(t)),
+    "有关联任务已提交、已验收或项目已锁定，暂时无法删除", 409);
+}
 on("DELETE", "/api/tasks/:id", (req, res, body, user, [id]) => {
   const t = taskFor(user, id);
   check(Workflow.permissions(user, t).remove, "没有权限", 403);
   Workflow.checkRevision(t, body);
+  const linked = db.tasks.filter(x => x.dependencies?.includes(t.id));
+  checkLinkedTasks(linked);
   db.tasks = db.tasks.filter((x) => x.id !== t.id);
-  db.tasks.forEach(x => {
-    if (x.dependencies?.includes(t.id)) {
-      x.dependencies = x.dependencies.filter(d => d !== t.id);
-      Workflow.touch(x);
-    }
+  linked.forEach(x => {
+    x.dependencies = x.dependencies.filter(d => d !== t.id);
+    Workflow.touch(x);
   });
   db.timeLogs = db.timeLogs.filter((l) => l.taskId !== t.id);
   removeComments(c => c.taskId === t.id);
@@ -387,10 +393,8 @@ on("POST", "/api/timeLogs", async (req, res, body, user) => {
 on("DELETE", "/api/timeLogs/:id", async (req, res, _b, user, m) => {
   const l = db.timeLogs.find((x) => x.id === m[0]);
   if (!l) return fail(res, 404, "记录不存在");
-  if (l.userId !== user.id) {
-    const t = l.taskId ? db.tasks.find((x) => x.id === l.taskId) : null;
-    if (!t || !DB.isProjectAdmin(user, t.projectId)) return fail(res, 403, "没有权限");
-  }
+  const t = l.taskId ? db.tasks.find((x) => x.id === l.taskId) : null;
+  check(DB.projectOpen(t?.projectId) && (l.userId === user.id || (t && DB.isProjectAdmin(user, t.projectId))), "没有权限", 403);
   db.timeLogs = db.timeLogs.filter((x) => x.id !== l.id);
   ok(res, { ok: true });
 });
@@ -449,6 +453,9 @@ function projectResource(col, uidPrefix) {
     const it = db[col].find((x) => x.id === m[0]);
     if (!it) return fail(res, 404, "不存在");
     if (!DB.canEditItem(user, it)) return fail(res, 403, "没有权限");
+    if (col === "milestones" && body.projectId !== undefined && (body.projectId || null) !== it.projectId) {
+      check(!db.tasks.some(t => t.milestoneId === it.id), "请先解除里程碑与任务的关联", 409);
+    }
     updateDetails(user, it, body);
     ok(res, it);
   });
@@ -456,12 +463,12 @@ function projectResource(col, uidPrefix) {
     const it = db[col].find((x) => x.id === m[0]);
     if (!it) return fail(res, 404, "不存在");
     if (!DB.canEditItem(user, it)) return fail(res, 403, "没有权限");
-    db[col] = db[col].filter((x) => x.id !== it.id);
     if (col === "milestones") {
-      db.tasks.forEach(t => {
-        if (t.milestoneId === it.id) { t.milestoneId = null; Workflow.touch(t); }
-      });
+      const linked = db.tasks.filter(t => t.milestoneId === it.id);
+      checkLinkedTasks(linked);
+      linked.forEach(t => { t.milestoneId = null; Workflow.touch(t); });
     }
+    db[col] = db[col].filter((x) => x.id !== it.id);
     ok(res, { ok: true });
   });
 }

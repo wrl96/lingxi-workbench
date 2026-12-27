@@ -128,7 +128,7 @@
       { label: "工作区", items: [
         { view: "dashboard", label: "我的工作台", icon: "dashboard" },
         { view: "projects", label: "项目", icon: "project" },
-        { view: "tasks", label: "任务", icon: "task", badge: () => S().tasks.filter((t) => t.colId !== "col_done").length },
+        { view: "tasks", label: "任务", icon: "task", badge: () => S().tasks.filter(t => App.isProjectOpen(t) && t.colId !== "col_done").length },
         { view: "kanban", label: "看板", icon: "kanban" },
       ]},
       { label: "规划", items: [
@@ -300,8 +300,8 @@
     const content = document.getElementById("content");
     content.innerHTML = reg.view.render(route.param);
     reg.view.bind(content, route.param);
-    const readOnlyBoard = route.view === "kanban" && (kanbanView.role === "cc" ||
-      S().projects.some(p => p.id === kanbanView.project && p.myRole === "viewer"));
+    const readOnlyBoard = route.view === "kanban" &&
+      S().projects.some(p => p.id === kanbanView.project && !p.permissions.createTask);
     document.querySelector("[data-quick-task]").hidden = route.view === "tasks" || readOnlyBoard;
     if (route.view === "tasks" && route.param?.startsWith("t_")) {
       const task = S().tasks.find(t => t.id === route.param);
@@ -313,7 +313,7 @@
 
   function navBadge(view) {
     const map = {
-      tasks: () => S().tasks.filter((t) => t.colId !== "col_done").length,
+      tasks: () => S().tasks.filter(t => App.isProjectOpen(t) && t.colId !== "col_done").length,
       goals: () => S().goals.length,
       notes: () => S().notes.length,
       notifications: () => S().notifications.filter((n) => !n.read).length,
@@ -378,12 +378,12 @@
     document.querySelector("[data-quick-task]").addEventListener("click", () => {
       const { view } = App.Router.current;
       const selected = view === "kanban" ? kanbanView.project : view === "tasks" ? tasksView.filter.proj : null;
-      const projectId = S().projects.find(p => p.id === selected && p.myRole !== "viewer")?.id;
+      const projectId = S().projects.find(p => p.id === selected && p.permissions.createTask)?.id;
       openTaskModal(null, { defaults: { projectId } });
     });
     document.querySelector("[data-notify]").addEventListener("click", () => App.Router.go("notifications"));
     document.addEventListener("keydown", (e) => {
-      if ((e.key === "Enter" || e.key === " ") && e.target.matches(".list-item[data-task], .card[data-proj]")) {
+      if ((e.key === "Enter" || e.key === " ") && e.target.matches(".list-item[data-task]")) {
         e.preventDefault();
         e.target.click();
         return;

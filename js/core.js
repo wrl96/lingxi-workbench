@@ -14,7 +14,8 @@ const escapeHtml = (s) =>
 
 const pad2 = (n) => String(n).padStart(2, "0");
 
-const isActiveTask = task => !["col_done", "col_review"].includes(task.colId);
+const isProjectOpen = task => !task?.projectStatus || task.projectStatus === "active";
+const isActiveTask = task => isProjectOpen(task) && !["col_done", "col_review"].includes(task.colId);
 
 const todayStr = () => {
   const d = new Date();
@@ -420,4 +421,4 @@ const Router = {
 };
 
 window.App = { DB, Stats, Router, API, mdRender, mdPreview, fmtDate, fmtDur, fmtDurShort, fmtSize,
-  isActiveTask, todayStr, daysUntil, uid, escapeHtml, dateStr, PROJ_COLORS, NOTE_COLORS, CANVAS_TYPES, PRIORITY, ICONS, debounce, clamp };
+  isActiveTask, isProjectOpen, todayStr, daysUntil, uid, escapeHtml, dateStr, PROJ_COLORS, NOTE_COLORS, CANVAS_TYPES, PRIORITY, ICONS, debounce, clamp };

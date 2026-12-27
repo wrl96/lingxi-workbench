@@ -19,7 +19,9 @@ async function test() {
     ["assigner", "worker", "partner", "cc", "outside", "stranger"].map(register));
   const project = await call(owner, "projects", { name: "项目", startDate: "2020-01-01", endDate: "2020-01-31",
     memberIds: [assigner.user.id, worker.user.id, partner.user.id], ccIds: [cc.user.id] });
-  await call(cc.token, "tasks", { title: "仅项目抄送不能新建任务", projectId: project.id }, 403);
+  const managed = await call(cc.token, "tasks", { title: "项目抄送人创建任务", projectId: project.id });
+  assert.equal(managed.assigneeId, project.ownerId);
+  await call(cc.token, "tasks/" + managed.id, null, 200, "DELETE");
   await call(worker.token, "tasks", { title: "不能把任务分配给抄送人", projectId: project.id, assigneeId: cc.user.id }, 400);
   const task = await call(assigner.token, "tasks", { title: "阶段一", startDate: "2020-01-01", dueDate: "2020-01-02", projectId: project.id, assigneeId: worker.user.id,
     dispatcherId: assigner.user.id, collaboratorIds: [partner.user.id], ccIds: [outside.user.id] });

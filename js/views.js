@@ -316,29 +316,48 @@ function weekBarsHtml(week, mode = "") {
    视图：项目
    ============================================================ */
 const projectsView = {
+  status: "all",
+  get groupingKey() { return "lingxi:group-projects:" + App.DB.state.user.id; },
+  byOwner(projects) {
+    const directory = new Map(App.DB.state.allUsers.map(u => [u.id, u.displayName]));
+    const groups = new Map();
+    for (const p of projects) {
+      if (!groups.has(p.ownerId)) groups.set(p.ownerId, { name: directory.get(p.ownerId) || "未分配", projects: [] });
+      groups.get(p.ownerId).projects.push(p);
+    }
+    return Array.from(groups.values()).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+  },
   render() {
     const S = App.DB.state;
-    const projects = S.projects.filter((p) => p.status !== "archived");
-    const archived = S.projects.filter((p) => p.status === "archived");
+    const grouped = localStorage.getItem(this.groupingKey) === "owner";
+    const filters = { all: "全部", ...ProjectUI.statuses };
+    const counts = { all: S.projects.length };
+    for (const p of S.projects) counts[p.status] = (counts[p.status] || 0) + 1;
+    const tabs = Object.entries(filters).map(([key, label]) =>
+      `<button class="filter-chip ${this.status === key ? "active" : ""}" aria-pressed="${this.status === key}" data-project-status="${key}">${label} ${counts[key] || 0}</button>`).join("");
     const cards = (list) => list.map((p) => {
-      const canDel = p.myRole === "owner";
+      const canDel = p.permissions.remove;
       const tasks = S.tasks.filter((t) => t.projectId === p.id);
       const done = tasks.filter((t) => t.colId === "col_done").length;
-      const prog = App.Stats.projectProgress(p.id);
+      const prog = tasks.length ? Math.round(done * 100 / tasks.length) : 0;
       const mins = tasks.reduce((s, t) => s + App.Stats.taskTime(t), 0);
       return `
-      <div class="card card-hover" tabindex="0" data-proj="${p.id}" style="cursor:pointer;padding:20px;display:flex;flex-direction:column;gap:12px">
+      <div class="card card-hover project-card" data-proj="${p.id}">
         <div class="flex">
           <span class="proj-dot" style="width:14px;height:14px;border-radius:5px;background:${p.color}"></span>
           <div class="flex-1" style="min-width:0">
-            <div class="li-title ellipsis" style="font-size:14.5px">${App.escapeHtml(p.name)}</div>
+            <a class="li-title project-link" href="#/tasks/proj:${p.id}">${App.escapeHtml(p.name)}</a>
           </div>
           <div class="row-actions">
-            ${canDel ? `<button class="row-btn" data-edit aria-label="编辑项目">${App.ICONS.edit}</button>` : ""}
+            ${p.permissions.edit ? `<button class="row-btn" data-edit aria-label="编辑项目">${App.ICONS.edit}</button>` : ""}
             ${canDel ? `<button class="row-btn danger" aria-label="删除项目" data-del>${App.ICONS.trash}</button>` : ""}
           </div>
         </div>
-        <div class="small muted" style="min-height:38px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${App.escapeHtml(p.desc || "暂无描述")}</div>
+        <div class="project-info">
+          <span>负责人 ${WorkflowUI.names([p.ownerId])}</span>
+          ${p.endDate ? `<span>${App.escapeHtml(p.endDate)} 截止</span>` : ""}
+        </div>
+        ${p.desc ? `<div class="small muted project-intro">${App.escapeHtml(p.desc)}</div>` : ""}
         <div>
           <div class="flex gap-12" style="justify-content:space-between">
             <span class="small muted">${tasks.length} 个任务 · ${done} 已完成</span>
@@ -347,29 +366,49 @@ const projectsView = {
           <div class="progress mt-8"><i style="width:${prog}%"></i></div>
         </div>
         <div class="flex">
-          <span class="tag tag-gray">${App.ICONS.timer}${mins ? " " + App.fmtDurShort(mins) : " 暂无计时"}</span>
-          <span class="right small muted">${App.fmtDate(App.dateStr(new Date(p.createdAt)))}创建</span>
+          ${ProjectUI.badge(p)}
+          ${mins ? `<span class="small muted">${App.fmtDurShort(mins)}</span>` : ""}
+          <span class="right small muted">${p.acceptance ? App.dateStr(new Date(p.acceptance.createdAt)) + " 存档" : App.fmtDate(App.dateStr(new Date(p.createdAt))) + "创建"}</span>
         </div>
       </div>`;
     }).join("");
 
+    const grid = list => `<div class="project-grid">${cards(list)}</div>`;
+    const ordered = this.status === "all"
+      ? S.projects.slice().sort((a, b) => (a.status === "archived") - (b.status === "archived"))
+      : S.projects.filter(p => p.status === this.status);
+    const list = grouped ? this.byOwner(ordered).map(group => `
+      <details class="owner-group" open>
+        <summary>${App.ICONS.chevronDown}<strong>${App.escapeHtml(group.name)}</strong><span>${group.projects.length} 个项目</span></summary>
+        ${grid(group.projects)}
+      </details>`).join("") : grid(ordered);
     return `
-    <div class="view">
+    <div class="view project-index">
       <div class="page-head">
         <div>
           <div class="page-title">项目</div>
-          <div class="page-desc">${S.projects.length} 个项目 · 归档 ${archived.length} 个</div>
         </div>
         <div class="page-actions">
+          <button class="btn" data-group-owner aria-pressed="${grouped}">${App.ICONS.users}按负责人分组</button>
           <button class="btn btn-primary" data-act="new">${App.ICONS.plus}新建项目</button>
         </div>
       </div>
-      ${S.projects.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px">${cards(projects)}${archived.length ? cards(archived) : ""}</div>` : v.empty("project", "还没有项目", "创建一个项目，把所有任务装进一个清晰的空间。", `<button class="btn btn-primary" data-act="new">${App.ICONS.plus}新建项目</button>`)}
-      ${archived.length ? `<div class="section-head mt-24"><span class="section-sub">已归档项目在列表底部以原样式展示</span></div>` : ""}
+      ${S.projects.length ? `<div class="filter-bar">${tabs}</div>` : ""}
+      ${ordered.length ? list : S.projects.length ? v.empty("project", `暂无${filters[this.status]}的项目`, "") : v.empty("project", "还没有项目", "创建项目后可以添加任务。")}
     </div>`;
   },
 
   bind(el) {
+    el.querySelectorAll("[data-project-status]").forEach(button => button.addEventListener("click", () => {
+      this.status = button.dataset.projectStatus;
+      App.render();
+      document.querySelector(`[data-project-status="${this.status}"]`)?.focus();
+    }));
+    el.querySelector("[data-group-owner]").addEventListener("click", event => {
+      localStorage.setItem(this.groupingKey, event.currentTarget.getAttribute("aria-pressed") === "true" ? "none" : "owner");
+      App.render();
+      document.querySelector("[data-group-owner]")?.focus();
+    });
     el.querySelectorAll("[data-act=new]").forEach((b) => b.addEventListener("click", () => openProjectModal(null)));
     el.querySelectorAll("[data-proj]").forEach((card) => {
       const p = App.DB.state.projects.find((x) => x.id === card.dataset.proj);
@@ -385,10 +424,6 @@ const projectsView = {
         } catch (err) {
           App.UI.toast(err.message || "删除失败", "error");
         }
-      });
-      card.addEventListener("click", (e) => {
-        if (e.target.closest(".row-actions")) return;
-        App.Router.go("tasks", `proj:${p.id}`);
       });
     });
   },
@@ -459,20 +494,21 @@ const tasksView = {
 
     return `
     <div class="view">
-      <div class="page-head">
+      <div class="page-head${project ? " project-head" : ""}">
         <div>
           ${project ? WorkflowUI.projectHeader(project) : '<div class="page-title">任务</div>'}
           <div class="page-desc">共 ${tasks.length} 项 · 按截止日期排序</div>
         </div>
         <div class="page-actions">
           <button class="btn" data-act="board">${App.ICONS.kanban}看板视图</button>
-          <button class="btn btn-primary" ${project?.myRole === "viewer" ? "hidden" : ""} data-act="new">${App.ICONS.plus}新建任务</button>
+          ${!project || project.permissions.createTask ? `<button class="btn btn-primary" data-act="new">${App.ICONS.plus}新建任务</button>` : ""}
         </div>
       </div>
+      ${project ? ProjectUI.progress(project) : ""}
 
       <div class="filter-bar">
         <button class="filter-chip ${this.mode === "list" ? "active" : ""}" data-mode="list">${App.ICONS.listIcon}列表</button>
-        <button class="filter-chip ${this.mode === "table" ? "active" : ""}" data-mode="table">${App.ICONS.grid}表格（批量）</button>
+        <button class="filter-chip ${this.mode === "table" ? "active" : ""}" data-mode="table">${App.ICONS.grid}${project && !project.permissions.createTask ? "表格" : "表格（批量）"}</button>
         <button class="filter-chip ${f.col === "all" ? "active" : ""}" data-col="all">全部</button>
         <button class="filter-chip ${f.col === "col_review" ? "active" : ""}" data-col="col_review">待验收</button>
         <button class="filter-chip ${f.col === "mine" ? "active" : ""}" data-col="mine">待我验收</button>
@@ -491,12 +527,14 @@ const tasksView = {
         ? (this.mode === "table"
             ? `<div class="card" style="overflow-x:auto;padding:6px"><table class="table"><thead><tr><th></th><th>任务</th><th>优先级</th><th>状态</th><th>负责人</th><th>截止</th><th>里程碑</th></tr></thead><tbody>${tableRows}</tbody></table></div>`
             : `<div class="card"><div class="list" style="padding:8px">${rows}</div></div>`)
-        : v.empty("task", "没有符合条件的任务", "换个筛选条件，或新建一个任务。")}
+        : v.empty("task", "没有符合条件的任务", project && !project.permissions.createTask ? "" : "换个筛选条件，或新建一个任务。")}
     </div>`;
   },
 
   bind(el) {
     const S = App.DB.state;
+    const project = S.projects.find(p => p.id === this.filter.proj);
+    if (project) ProjectUI.bind(el, project);
     el.querySelector("[data-back]")?.addEventListener("click", () => {
       this.filter.proj = "all";
       App.Router.go("projects");
@@ -628,6 +666,7 @@ const kanbanView = {
     if (!projects.has(this.project)) this.project = "";
     const tasks = S.tasks.filter(t => {
       if (this.project && this.project !== t.projectId) return false;
+      if (!this.project && ["closed", "archived"].includes(t.projectStatus)) return false;
       const project = projects.get(t.projectId);
       const matches = {
         assignee: t.assigneeId === id, dispatcher: t.dispatcherId === id,
@@ -640,6 +679,7 @@ const kanbanView = {
     const groups = [
       ["0–30%", "success"], ["30–60%", "teal"], ["60–90%", "warning"], ["90–100%", "danger"],
       ["已逾期", "danger"], ["待验收", "accent"], ["已完成", "success"], ["未排期", "text-2"],
+      ["已暂停或存档", "text-2"],
     ].map(([title, color]) => ({ title, color, cards: [] }));
     for (const task of tasks) {
       const { index, label, percent } = WorkflowUI.schedule(task);
@@ -651,7 +691,7 @@ const kanbanView = {
         <strong>${App.escapeHtml(task.title)}</strong>
         <span>责任人 ${WorkflowUI.names([task.assigneeId])}</span>
         ${showPercent ? `<span class="progress thin" aria-hidden="true"><i style="width:${percent}%"></i></span>` : ""}
-        ${task.colId === "col_review" ? `<span class="task-review">${WorkflowUI.reviewLabel(task)}</span>` : ""}
+        ${task.colId === "col_review" && App.isProjectOpen(task) ? `<span class="task-review">${WorkflowUI.reviewLabel(task)}</span>` : ""}
         ${returned ? `<span class="task-return ellipsis">需修改 · ${App.escapeHtml(returned.content)}</span>` :
           task.progress ? `<span class="ellipsis">${App.escapeHtml(task.progress)}</span>` : ""}
         <span class="schedule-deadline">${App.escapeHtml(task.dueDate || "未设截止日")} · ${label}${showPercent && index >= 4 ? " · 时间进度 " + percent + "%" : ""}</span>
@@ -767,7 +807,7 @@ const timetrackView = {
                 ${l.note ? `<div class="li-sub">${App.escapeHtml(l.note)}</div>` : ""}
               </div>
               <span class="small muted">${App.fmtDate(l.date)}</span>
-              <button class="row-btn danger" data-dellog="${l.id}">${App.ICONS.trash}</button>
+              ${App.isProjectOpen(S.tasks.find(t => t.id === l.taskId)) ? `<button class="row-btn danger" data-dellog="${l.id}">${App.ICONS.trash}</button>` : ""}
             </div>`).join("")}</div>` : v.empty("timer", "暂无时间记录", "点击开始专注，或手动记录一笔时间。")}
         </div>
       </div>

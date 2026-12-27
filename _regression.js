@@ -53,7 +53,7 @@ function makeFrontCtx(token) {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   if (token) ctx.localStorage.setItem("lingxi-token", token);
-  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/attachments.js", "js/workflow.js", "js/views-modal.js", "js/views.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
+  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/attachments.js", "js/workflow.js", "js/project-workflow.js", "js/views-modal.js", "js/views.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
     vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8"), ctx, { filename: f }));
 
   // DOM stub（足够支撑 render/bind 不抛错）
@@ -190,6 +190,23 @@ function makeFrontCtx(token) {
   const viewNames = ["dashboard", "projects", "tasks", "kanban", "timetrack", "goals", "notes", "settings",
     "gantt", "calendar", "clients", "ideas", "canvas", "milestones", "files", "notifications"];
   const Views = vm.runInContext("Views", f1.ctx);
+  const projectsView = Views.projects.view;
+  const groups = projectsView.byOwner([{ ownerId: "a" }, { ownerId: "b" }, { ownerId: "a" }]);
+  ok(groups.length === 2 && groups[0].projects.length === 2, "负责人分组按账号区分同名人员");
+  f1.ctx.localStorage.setItem(projectsView.groupingKey, "owner");
+  const grouped = projectsView.render();
+  ok(grouped.includes("owner-group") && grouped.includes("#/tasks/proj:" + draft.projectId), "按负责人分组保留项目详情入口");
+  f1.ctx.localStorage.removeItem(projectsView.groupingKey);
+  ok(!projectsView.render().includes("owner-group"), "关闭分组显示完整项目列表");
+  const projectUI = vm.runInContext("ProjectUI", f1.ctx);
+  const submission = { action: "submit", userId: App.DB.state.user.id, createdAt: Date.now(), content: "<验收清单>" };
+  const review = { id: draft.projectId, status: "review", submission, permissions: { review: true } };
+  const panel = projectUI.progress(review);
+  ok(panel.includes("验收并存档") && panel.includes("退回修改") && panel.includes("&lt;验收清单&gt;"), "项目抄送人可总验收或退回，交付说明转义");
+  const viewer = { ...review, permissions: {} };
+  ok(!projectUI.progress(viewer).includes("data-project-action") && !projectUI.tools(viewer).includes("data-project-edit"), "普通成员只读查看总验收");
+  const archived = { ...viewer, status: "archived", acceptance: { ...submission, action: "approve" } };
+  ok(projectUI.progress(archived).includes("项目已存档") && !projectUI.tools(archived).includes("重新打开"), "正式存档保留记录且无重开入口");
   viewNames.forEach((name) => {
     try {
       const html = Views[name].view.render(null);
