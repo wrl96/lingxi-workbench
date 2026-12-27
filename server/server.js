@@ -357,16 +357,20 @@ on("POST", "/api/tasks/:id/transition", (req, res, body, user, [id]) => {
   const task = Workflow.transition(user, taskFor(user, id), body);
   ok(res, Workflow.present(user, task));
 });
+function checkLinkedTasks(tasks) {
+  check(tasks.every(t => !t.projectId || Workflow.isActive(t)),
+    "有关联任务已提交、已验收或项目已锁定，暂时无法删除", 409);
+}
 on("DELETE", "/api/tasks/:id", (req, res, body, user, [id]) => {
   const t = taskFor(user, id);
   check(Workflow.permissions(user, t).remove, "没有权限", 403);
   Workflow.checkRevision(t, body);
+  const linked = db.tasks.filter(x => x.dependencies?.includes(t.id));
+  checkLinkedTasks(linked);
   db.tasks = db.tasks.filter((x) => x.id !== t.id);
-  db.tasks.forEach(x => {
-    if (x.dependencies?.includes(t.id)) {
-      x.dependencies = x.dependencies.filter(d => d !== t.id);
-      Workflow.touch(x);
-    }
+  linked.forEach(x => {
+    x.dependencies = x.dependencies.filter(d => d !== t.id);
+    Workflow.touch(x);
   });
   db.timeLogs = db.timeLogs.filter((l) => l.taskId !== t.id);
   removeComments(c => c.taskId === t.id);
@@ -449,6 +453,9 @@ function projectResource(col, uidPrefix) {
     const it = db[col].find((x) => x.id === m[0]);
     if (!it) return fail(res, 404, "不存在");
     if (!DB.canEditItem(user, it)) return fail(res, 403, "没有权限");
+    if (col === "milestones" && body.projectId !== undefined && (body.projectId || null) !== it.projectId) {
+      check(!db.tasks.some(t => t.milestoneId === it.id), "请先解除里程碑与任务的关联", 409);
+    }
     updateDetails(user, it, body);
     ok(res, it);
   });
@@ -456,12 +463,12 @@ function projectResource(col, uidPrefix) {
     const it = db[col].find((x) => x.id === m[0]);
     if (!it) return fail(res, 404, "不存在");
     if (!DB.canEditItem(user, it)) return fail(res, 403, "没有权限");
-    db[col] = db[col].filter((x) => x.id !== it.id);
     if (col === "milestones") {
-      db.tasks.forEach(t => {
-        if (t.milestoneId === it.id) { t.milestoneId = null; Workflow.touch(t); }
-      });
+      const linked = db.tasks.filter(t => t.milestoneId === it.id);
+      checkLinkedTasks(linked);
+      linked.forEach(t => { t.milestoneId = null; Workflow.touch(t); });
     }
+    db[col] = db[col].filter((x) => x.id !== it.id);
     ok(res, { ok: true });
   });
 }

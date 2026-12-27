@@ -1,6 +1,8 @@
 "use strict";
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
+const { Client } = require("pg");
+const { config: dbConfig } = require("../server/storage");
 const { start, stop, call, request, base } = require("./fixture");
 
 async function test() {
@@ -37,7 +39,10 @@ async function test() {
   await del(copy, "projects/" + temporary.id);
 
   const create = { projectId: pid, title: "样品", assigneeId: id(member), ccIds: [id(taskCopy)], dueDate: "2020-01-01" };
-  const task = await post(copy, "tasks", create);
+  const phase = await post(copy, "milestones", { projectId: pid, title: "样品阶段" });
+  const prerequisite = await post(copy, "tasks", { ...create, title: "准备原料" });
+  const task = await post(copy, "tasks", { ...create, milestoneId: phase.id, dependencies: [prerequisite.id] });
+  await put(copy, "milestones/" + phase.id, { projectId: null }, 409);
   const taskPath = "tasks/" + task.id;
   const transition = taskPath + "/transition";
   const taskAction = (person, action, status) => post(person, transition, { action }, status);
@@ -89,12 +94,18 @@ async function test() {
   await taskAction(member, "submit");
   await action(owner, "submit", 409);
   await taskAction(taskCopy, "approve");
+  await del(copy, "milestones/" + phase.id, 409);
+  await del(owner, "tasks/" + prerequisite.id, 409);
   await put(copy, taskPath, { title: "需先重开" }, 403);
   await taskAction(taskCopy, "reopen", 403);
   const reopened = await taskAction(copy, "reopen");
   assert.equal(reopened.confirmedBy, null);
   assert.equal(reopened.colId, "col_doing");
   assert(reopened.history.some(h => h.action === "验收通过"));
+  assert.equal(reopened.milestoneId, phase.id);
+  assert.deepEqual(reopened.dependencies, [prerequisite.id]);
+  await del(copy, "milestones/" + phase.id);
+  await del(owner, "tasks/" + prerequisite.id);
   await put(copy, taskPath, { title: "补充样品" });
   await taskAction(dual, "approve");
   await put(owner, path, { ccIds: [] });
@@ -121,8 +132,23 @@ async function test() {
   const replies = await Promise.all([copy, dual].map(person => request(person.token, path + "/transition",
     { action: "approve", content: "通过", expectedRevision: last.revision })));
   assert.deepEqual(replies.map(r => r.status).sort(), [200, 403]);
+  const legacy = await post(owner, "projects", config);
   await stop();
+  // Simulate the original manual archive flag and a pre-isCc viewer membership.
+  assert(/^lingxi_test_[0-9a-f]{32}$/.test(dbConfig.database) && ["localhost", "127.0.0.1"].includes(dbConfig.host));
+  const db = new Client(dbConfig);
+  await db.connect();
+  try {
+    await db.query(`UPDATE projects SET data = (data - 'revision') || '{"status":"archived"}'::jsonb WHERE id=$1`, [legacy.id]);
+    await db.query("UPDATE project_members SET data = data - 'isCc' WHERE id=$1", [legacy.id + ":" + id(copy)]);
+  } finally { await db.end(); }
   await start();
+  const legacyPath = "projects/" + legacy.id;
+  await put(copy, legacyPath, { name: "历史项目" }, 403);
+  await post(member, legacyPath + "/transition", { action: "reopen", expectedRevision: 0 }, 403);
+  const restored = await post(copy, legacyPath + "/transition", { action: "reopen", expectedRevision: 0 });
+  assert.equal(restored.status, "active");
+  assert(restored.permissions.edit);
   const saved = await current();
   assert.equal(saved.status, "archived");
   assert.equal(saved.submission.userId, id(owner));
