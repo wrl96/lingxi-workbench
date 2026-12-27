@@ -190,6 +190,14 @@ function makeFrontCtx(token) {
   const viewNames = ["dashboard", "projects", "tasks", "kanban", "timetrack", "goals", "notes", "settings",
     "gantt", "calendar", "clients", "ideas", "canvas", "milestones", "files", "notifications"];
   const Views = vm.runInContext("Views", f1.ctx);
+  const projectsView = Views.projects.view;
+  const groups = projectsView.byOwner([{ ownerId: "a" }, { ownerId: "b" }, { ownerId: "a" }]);
+  ok(groups.length === 2 && groups[0].projects.length === 2, "负责人分组按账号区分同名人员");
+  f1.ctx.localStorage.setItem(projectsView.groupingKey, "owner");
+  const grouped = projectsView.render();
+  ok(grouped.includes("owner-group") && grouped.includes("#/tasks/proj:" + draft.projectId), "按负责人分组保留项目详情入口");
+  f1.ctx.localStorage.removeItem(projectsView.groupingKey);
+  ok(!projectsView.render().includes("owner-group"), "关闭分组显示完整项目列表");
   viewNames.forEach((name) => {
     try {
       const html = Views[name].view.render(null);

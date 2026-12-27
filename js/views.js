@@ -316,8 +316,19 @@ function weekBarsHtml(week, mode = "") {
    视图：项目
    ============================================================ */
 const projectsView = {
+  get groupingKey() { return "lingxi:group-projects:" + App.DB.state.user.id; },
+  byOwner(projects) {
+    const directory = new Map(App.DB.state.allUsers.map(u => [u.id, u.displayName]));
+    const groups = new Map();
+    for (const p of projects) {
+      if (!groups.has(p.ownerId)) groups.set(p.ownerId, { name: directory.get(p.ownerId) || "未分配", projects: [] });
+      groups.get(p.ownerId).projects.push(p);
+    }
+    return Array.from(groups.values()).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+  },
   render() {
     const S = App.DB.state;
+    const grouped = localStorage.getItem(this.groupingKey) === "owner";
     const projects = S.projects.filter((p) => p.status !== "archived");
     const archived = S.projects.filter((p) => p.status === "archived");
     const cards = (list) => list.map((p) => {
@@ -327,18 +338,22 @@ const projectsView = {
       const prog = App.Stats.projectProgress(p.id);
       const mins = tasks.reduce((s, t) => s + App.Stats.taskTime(t), 0);
       return `
-      <div class="card card-hover" tabindex="0" data-proj="${p.id}" style="cursor:pointer;padding:20px;display:flex;flex-direction:column;gap:12px">
+      <div class="card card-hover project-card" data-proj="${p.id}">
         <div class="flex">
           <span class="proj-dot" style="width:14px;height:14px;border-radius:5px;background:${p.color}"></span>
           <div class="flex-1" style="min-width:0">
-            <div class="li-title ellipsis" style="font-size:14.5px">${App.escapeHtml(p.name)}</div>
+            <a class="li-title project-link" href="#/tasks/proj:${p.id}">${App.escapeHtml(p.name)}</a>
           </div>
           <div class="row-actions">
             ${canDel ? `<button class="row-btn" data-edit aria-label="编辑项目">${App.ICONS.edit}</button>` : ""}
             ${canDel ? `<button class="row-btn danger" aria-label="删除项目" data-del>${App.ICONS.trash}</button>` : ""}
           </div>
         </div>
-        <div class="small muted" style="min-height:38px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${App.escapeHtml(p.desc || "暂无描述")}</div>
+        <div class="project-info">
+          <span>负责人 ${WorkflowUI.names([p.ownerId])}</span>
+          ${p.endDate ? `<span>${App.escapeHtml(p.endDate)} 截止</span>` : ""}
+        </div>
+        ${p.desc ? `<div class="small muted project-intro">${App.escapeHtml(p.desc)}</div>` : ""}
         <div>
           <div class="flex gap-12" style="justify-content:space-between">
             <span class="small muted">${tasks.length} 个任务 · ${done} 已完成</span>
@@ -353,6 +368,13 @@ const projectsView = {
       </div>`;
     }).join("");
 
+    const grid = list => `<div class="project-grid">${cards(list)}</div>`;
+    const ordered = projects.concat(archived);
+    const list = grouped ? this.byOwner(ordered).map(group => `
+      <details class="owner-group" open>
+        <summary>${App.ICONS.chevronDown}<strong>${App.escapeHtml(group.name)}</strong><span>${group.projects.length} 个项目</span></summary>
+        ${grid(group.projects)}
+      </details>`).join("") : grid(ordered);
     return `
     <div class="view">
       <div class="page-head">
@@ -361,15 +383,20 @@ const projectsView = {
           <div class="page-desc">${S.projects.length} 个项目 · 归档 ${archived.length} 个</div>
         </div>
         <div class="page-actions">
+          <button class="btn" data-group-owner aria-pressed="${grouped}">${App.ICONS.users}按负责人分组</button>
           <button class="btn btn-primary" data-act="new">${App.ICONS.plus}新建项目</button>
         </div>
       </div>
-      ${S.projects.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px">${cards(projects)}${archived.length ? cards(archived) : ""}</div>` : v.empty("project", "还没有项目", "创建一个项目，把所有任务装进一个清晰的空间。", `<button class="btn btn-primary" data-act="new">${App.ICONS.plus}新建项目</button>`)}
-      ${archived.length ? `<div class="section-head mt-24"><span class="section-sub">已归档项目在列表底部以原样式展示</span></div>` : ""}
+      ${S.projects.length ? list : v.empty("project", "还没有项目", "创建项目后可以添加任务。")}
     </div>`;
   },
 
   bind(el) {
+    el.querySelector("[data-group-owner]").addEventListener("click", event => {
+      localStorage.setItem(this.groupingKey, event.currentTarget.getAttribute("aria-pressed") === "true" ? "none" : "owner");
+      App.render();
+      document.querySelector("[data-group-owner]")?.focus();
+    });
     el.querySelectorAll("[data-act=new]").forEach((b) => b.addEventListener("click", () => openProjectModal(null)));
     el.querySelectorAll("[data-proj]").forEach((card) => {
       const p = App.DB.state.projects.find((x) => x.id === card.dataset.proj);
@@ -385,10 +412,6 @@ const projectsView = {
         } catch (err) {
           App.UI.toast(err.message || "删除失败", "error");
         }
-      });
-      card.addEventListener("click", (e) => {
-        if (e.target.closest(".row-actions")) return;
-        App.Router.go("tasks", `proj:${p.id}`);
       });
     });
   },
