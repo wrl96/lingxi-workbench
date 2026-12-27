@@ -1218,7 +1218,23 @@ h1, h2, h3, h4 { font-weight: 600; line-height: 1.35; }
 .owner-group summary::after { content: ""; flex: 1; border-bottom: 1px solid var(--border-strong); }
 .project-summary { line-height: 1.6; overflow-wrap: anywhere; }
 .project-summary h2 { margin: 12px 0 6px; font-size: 22px; }
-.project-summary p, .project-summary span { font-size: 13px; color: var(--text-2); margin: 4px 0; }
+.project-summary p, .project-summary span:not(.tag) { font-size: 13px; color: var(--text-2); margin: 4px 0; }
+.project-summary .tag { vertical-align: middle; }
+.project-facts { display: flex; flex-wrap: wrap; column-gap: 16px; }
+.project-summary .project-facts span { margin: 1px 0; }
+.project-head > :first-child { min-width: 0; flex: 1 1 420px; }
+.project-tools, .project-review-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.project-review { background: var(--surface); border: 1px solid var(--border); padding: 14px 18px; margin-bottom: 18px; border-radius: var(--radius); font-size: 13px; }
+.project-review-line { gap: 10px; }
+.project-review-line strong { font-size: 14px; }
+.project-review-line .project-tools { margin-left: auto; }
+.project-review-line > span, .project-entry time, .project-action-note { color: var(--text-2); }
+.project-review summary { width: fit-content; cursor: pointer; color: var(--primary); margin-top: 10px; }
+.project-entry { line-height: 1.6; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.project-entry time { display: inline-block; font-size: 12px; margin-inline-start: 8px; }
+.project-entry p { white-space: pre-wrap; margin-top: 4px; }
+.project-name { overflow-wrap: anywhere; }
+.project-action-note { margin: 8px 0 12px; line-height: 1.6; }
 .task-detail { line-height: 1.6; overflow-wrap: anywhere; }
 .task-detail h3 { font-size: 14px; margin: 18px 0 6px; }
 .task-detail p { margin: 4px 0 12px; color: var(--text-2); white-space: pre-wrap; }
@@ -1285,6 +1301,19 @@ button:disabled, input:disabled, select:disabled { cursor: default; opacity: .65
   .page-head > div, .filter-bar select { max-width: 100%; }
 }
 @media (max-width: 360px) {
+  .project-index .page-actions { margin-left: 0; }
+  .project-index .page-actions .btn { padding-inline: 7px; font-size: 12px; }
+  .project-index .page-actions .btn svg { display: none; }
+  .project-index .filter-bar { gap: 6px; }
+  .project-index .filter-chip { padding-inline: 7px; font-size: 12px; }
+  .project-index .project-card { padding: 12px; gap: 8px; }
+  .project-index .project-link { font-size: 14px; }
+  .project-review { padding: 12px; }
+  .project-review-line { gap: 6px; }
+  .project-review-line > span { font-size: 12px; }
+  .project-review-line strong { font-size: 13px; }
+  .project-entry time { margin-left: 0; white-space: nowrap; }
+  .project-summary .btn-sm { padding-inline: 7px; }
   .task-feedback .btn { padding-inline: 6px; }
   .task-feedback, .task-feedback .flex { gap: 6px; }
   .attachment-row { gap: 6px; padding-inline: 6px; }

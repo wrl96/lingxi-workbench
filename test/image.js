@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
 assert.notEqual(process.getuid(), 0);
-for (const file of ["server/schema.sql", "server/server.js", "public/js/workflow.js", "public/index.html"]) {
+for (const file of ["server/schema.sql", "server/server.js", "public/js/workflow.js", "public/js/project-workflow.js", "public/index.html"]) {
   assert(fs.existsSync(file), file);
 }
 for (const file of [".env", ".git", "server/_apitest.js", "server/secret.key"]) {

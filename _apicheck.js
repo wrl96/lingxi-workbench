@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 
 const dir = __dirname;
-const FE_FILES = ["js/core.js", "js/workflow.js", "js/agent-chat.js", "js/views.js", "js/views-extra.js", "js/views-modal.js", "js/views-agent.js", "js/app.js", "js/ui.js"];
+const FE_FILES = ["js/core.js", "js/workflow.js", "js/project-workflow.js", "js/agent-chat.js", "js/views.js", "js/views-extra.js", "js/views-modal.js", "js/views-agent.js", "js/app.js", "js/ui.js"];
 const BE_FILE = "server/server.js";
 
 /* ---------- 前端调用提取 ---------- */
