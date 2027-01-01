@@ -315,18 +315,33 @@ function weekBarsHtml(week, mode = "") {
 /* ============================================================
    视图：项目
    ============================================================ */
+function byPerson(items, field) {
+  const directory = new Map(App.DB.state.allUsers.map(u => [u.id, u.displayName]));
+  const groups = new Map();
+  for (const item of items) {
+    const id = item[field];
+    if (!groups.has(id)) groups.set(id, { name: directory.get(id) || "未分配", items: [] });
+    groups.get(id).items.push(item);
+  }
+  return Array.from(groups.values()).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+}
+function groupedList(groups, unit, render) {
+  return groups.map(group => `
+    <details class="owner-group" open>
+      <summary>${App.ICONS.chevronDown}<strong>${App.escapeHtml(group.name)}</strong><span>${group.items.length} ${unit}</span></summary>
+      ${render(group.items)}
+    </details>`).join("");
+}
+function bindGrouping(el, key) {
+  el.querySelector("[data-group-owner]").addEventListener("click", event => {
+    localStorage.setItem(key, event.currentTarget.getAttribute("aria-pressed") === "true" ? "none" : "owner");
+    App.render();
+    document.querySelector("[data-group-owner]")?.focus();
+  });
+}
 const projectsView = {
   status: "all",
   get groupingKey() { return "lingxi:group-projects:" + App.DB.state.user.id; },
-  byOwner(projects) {
-    const directory = new Map(App.DB.state.allUsers.map(u => [u.id, u.displayName]));
-    const groups = new Map();
-    for (const p of projects) {
-      if (!groups.has(p.ownerId)) groups.set(p.ownerId, { name: directory.get(p.ownerId) || "未分配", projects: [] });
-      groups.get(p.ownerId).projects.push(p);
-    }
-    return Array.from(groups.values()).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-  },
   render() {
     const S = App.DB.state;
     const grouped = localStorage.getItem(this.groupingKey) === "owner";
@@ -377,11 +392,7 @@ const projectsView = {
     const ordered = this.status === "all"
       ? S.projects.slice().sort((a, b) => (a.status === "archived") - (b.status === "archived"))
       : S.projects.filter(p => p.status === this.status);
-    const list = grouped ? this.byOwner(ordered).map(group => `
-      <details class="owner-group" open>
-        <summary>${App.ICONS.chevronDown}<strong>${App.escapeHtml(group.name)}</strong><span>${group.projects.length} 个项目</span></summary>
-        ${grid(group.projects)}
-      </details>`).join("") : grid(ordered);
+    const list = grouped ? groupedList(byPerson(ordered, "ownerId"), "个项目", grid) : grid(ordered);
     return `
     <div class="view project-index">
       <div class="page-head">
@@ -404,11 +415,7 @@ const projectsView = {
       App.render();
       document.querySelector(`[data-project-status="${this.status}"]`)?.focus();
     }));
-    el.querySelector("[data-group-owner]").addEventListener("click", event => {
-      localStorage.setItem(this.groupingKey, event.currentTarget.getAttribute("aria-pressed") === "true" ? "none" : "owner");
-      App.render();
-      document.querySelector("[data-group-owner]")?.focus();
-    });
+    bindGrouping(el, this.groupingKey);
     el.querySelectorAll("[data-act=new]").forEach((b) => b.addEventListener("click", () => openProjectModal(null)));
     el.querySelectorAll("[data-proj]").forEach((card) => {
       const p = App.DB.state.projects.find((x) => x.id === card.dataset.proj);
@@ -433,6 +440,7 @@ const projectsView = {
    视图：任务
    ============================================================ */
 const tasksView = {
+  get groupingKey() { return "lingxi:group-tasks:" + App.DB.state.user.id; },
   filter: { col: "all", proj: "all", pri: "all" },
   mode: "list",
   selected: new Set(),
@@ -464,7 +472,7 @@ const tasksView = {
       WorkflowUI.assigneeOptions([task]).map(o => `<option value="${escapeHtml(o.value)}" ${o.value === task.assigneeId ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
     const msName = (id) => { const ms = S.milestones.find((x) => x.id === id); return ms ? ms.title : ""; };
 
-    const tableRows = this.mode !== "table" ? "" : tasks.map((t) => `
+    const tableRows = items => items.map((t) => `
       <tr data-task="${t.id}">
         <td style="width:34px"><input type="checkbox" aria-label="选择 ${escapeHtml(t.title)}" data-batch="${t.id}" ${t.permissions.edit ? "" : "disabled"} ${this.selected.has(t.id) ? "checked" : ""} style="width:16px;height:16px;accent-color:var(--primary)"></td>
         <td class="ellipsis" style="max-width:230px;cursor:pointer;font-weight:500" data-open>
@@ -490,7 +498,10 @@ const tasksView = {
       <button class="btn btn-sm" data-batchclear>取消选择</button>
     </div>`;
 
-    const rows = this.mode === "table" ? "" : tasks.map((t) => taskRowHtml(t, true)).join("");
+    const grouped = localStorage.getItem(this.groupingKey) === "owner";
+    const renderItems = items => this.mode === "table"
+            ? `<div class="card" style="overflow-x:auto;padding:6px"><table class="table"><thead><tr><th></th><th>任务</th><th>优先级</th><th>状态</th><th>负责人</th><th>截止</th><th>里程碑</th></tr></thead><tbody>${tableRows(items)}</tbody></table></div>`
+            : `<div class="card"><div class="list" style="padding:8px">${items.map(t => taskRowHtml(t, true)).join("")}</div></div>`;
 
     return `
     <div class="view">
@@ -500,6 +511,7 @@ const tasksView = {
           <div class="page-desc">共 ${tasks.length} 项 · 按截止日期排序</div>
         </div>
         <div class="page-actions">
+          <button class="btn" data-group-owner aria-pressed="${grouped}">${App.ICONS.users}按负责人分组</button>
           <button class="btn" data-act="board">${App.ICONS.kanban}看板视图</button>
           ${!project || project.permissions.createTask ? `<button class="btn btn-primary" data-act="new">${App.ICONS.plus}新建任务</button>` : ""}
         </div>
@@ -523,10 +535,7 @@ const tasksView = {
       </div>
 
       ${this.mode === "table" ? batchBar : ""}
-      ${tasks.length
-        ? (this.mode === "table"
-            ? `<div class="card" style="overflow-x:auto;padding:6px"><table class="table"><thead><tr><th></th><th>任务</th><th>优先级</th><th>状态</th><th>负责人</th><th>截止</th><th>里程碑</th></tr></thead><tbody>${tableRows}</tbody></table></div>`
-            : `<div class="card"><div class="list" style="padding:8px">${rows}</div></div>`)
+      ${tasks.length ? (grouped ? groupedList(byPerson(tasks, "assigneeId"), "项任务", renderItems) : renderItems(tasks))
         : v.empty("task", "没有符合条件的任务", project && !project.permissions.createTask ? "" : "换个筛选条件，或新建一个任务。")}
     </div>`;
   },
@@ -535,6 +544,7 @@ const tasksView = {
     const S = App.DB.state;
     const project = S.projects.find(p => p.id === this.filter.proj);
     if (project) ProjectUI.bind(el, project);
+    bindGrouping(el, this.groupingKey);
     el.querySelector("[data-back]")?.addEventListener("click", () => {
       this.filter.proj = "all";
       App.Router.go("projects");

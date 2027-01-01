@@ -48,6 +48,18 @@ async function test() {
   const taskPath = "tasks/" + task.id;
   const transition = taskPath + "/transition";
   const taskAction = (person, action, status) => post(person, transition, { action }, status);
+  await put(copy, taskPath, { subtasks: [{ title: "无效日期", dueDate: "2027-02-29" }] }, 400);
+  const sorted = await put(copy, taskPath, { subtasks: [
+    { title: "已完成", done: true, dueDate: "2019-01-01" }, { title: "稍后", dueDate: "2020-01-02" },
+    { title: "随任务" }, { title: "先做", dueDate: "2019-12-31" },
+  ] });
+  assert.deepEqual(sorted.subtasks.map(s => s.title), ["先做", "随任务", "稍后", "已完成"]);
+  const toggle = { action: "subtask", subtaskId: sorted.subtasks[0].id, done: true, expectedRevision: sorted.revision };
+  await post(other, transition, toggle, 403);
+  const checked = await post(member, transition, toggle);
+  assert.equal(checked.subtasks.at(-1).title, "先做");
+  assert.equal(checked.colId, "col_doing");
+  await post(member, transition, toggle, 409);
   const log = await post(member, "timeLogs", { taskId: task.id, minutes: 10 });
   const comment = await post(member, taskPath + "/comments", { content: "原始记录" });
   const form = new FormData();
@@ -99,6 +111,7 @@ async function test() {
   await del(copy, "milestones/" + phase.id, 409);
   await del(owner, "tasks/" + prerequisite.id, 409);
   await put(copy, taskPath, { title: "需先重开" }, 403);
+  await post(copy, transition, { ...toggle, done: false }, 403);
   await taskAction(taskCopy, "reopen", 403);
   const reopened = await taskAction(copy, "reopen");
   assert.equal(reopened.confirmedBy, null);

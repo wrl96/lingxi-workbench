@@ -53,7 +53,7 @@ function makeFrontCtx(token) {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   if (token) ctx.localStorage.setItem("lingxi-token", token);
-  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/attachments.js", "js/workflow.js", "js/project-workflow.js", "js/views-modal.js", "js/views.js", "js/accounts.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
+  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/agenda.js", "js/attachments.js", "js/workflow.js", "js/project-workflow.js", "js/views-modal.js", "js/views.js", "js/accounts.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
     vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8"), ctx, { filename: f }));
 
   // DOM stub（足够支撑 render/bind 不抛错）
@@ -191,13 +191,20 @@ function makeFrontCtx(token) {
     "gantt", "calendar", "clients", "ideas", "canvas", "milestones", "files", "notifications"];
   const Views = vm.runInContext("Views", f1.ctx);
   const projectsView = Views.projects.view;
-  const groups = projectsView.byOwner([{ ownerId: "a" }, { ownerId: "b" }, { ownerId: "a" }]);
-  ok(groups.length === 2 && groups[0].projects.length === 2, "负责人分组按账号区分同名人员");
+  const groups = vm.runInContext("byPerson", f1.ctx)([{ ownerId: "a" }, { ownerId: "b" }, { ownerId: "a" }], "ownerId");
+  ok(groups.length === 2 && groups[0].items.length === 2, "负责人分组按账号区分同名人员");
   f1.ctx.localStorage.setItem(projectsView.groupingKey, "owner");
   const grouped = projectsView.render();
   ok(grouped.includes("owner-group") && grouped.includes("#/tasks/proj:" + draft.projectId), "按负责人分组保留项目详情入口");
   f1.ctx.localStorage.removeItem(projectsView.groupingKey);
   ok(!projectsView.render().includes("owner-group"), "关闭分组显示完整项目列表");
+  const tasksView = Views.tasks.view;
+  f1.ctx.localStorage.setItem(tasksView.groupingKey, "owner");
+  ok(tasksView.render().includes("owner-group") && !projectsView.render().includes("owner-group"), "任务按责任人分组，独立记忆偏好");
+  tasksView.mode = "table";
+  ok(tasksView.render().includes("owner-group") && tasksView.render().includes("data-batch="), "分组表格保留批量操作");
+  tasksView.mode = "list";
+  f1.ctx.localStorage.removeItem(tasksView.groupingKey);
   const projectUI = vm.runInContext("ProjectUI", f1.ctx);
   const submission = { action: "submit", userId: App.DB.state.user.id, createdAt: Date.now(), content: "<验收清单>" };
   const review = { id: draft.projectId, status: "review", submission, permissions: { review: true } };

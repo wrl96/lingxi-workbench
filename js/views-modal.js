@@ -37,15 +37,16 @@ function openTaskModal(task, opts = {}) {
   }
 
   const tags = task ? task.tags || [] : (d.tags || []);
-  const subs = task ? task.subtasks || [] : [];
+  const subs = task ? Agenda.ordered(task).map(s => ({ ...s })) : [];
   const comments = task ? S.comments.filter((c) => c.taskId === task.id).sort((a, b) => a.createdAt - b.createdAt) : [];
 
-  const subsHtml = (list) => list.map((s) =>
-    `<div class="subtask-row">
-       <span class="check ${s.done ? "on" : ""}" data-subcheck>${App.ICONS.check}</span>
-       <span class="st-title ${s.done ? "done" : ""}" data-subtitle>${escapeHtml(s.title)}</span>
-       <span class="st-del" data-subdel>${App.ICONS.close}</span>
-     </div>`).join("");
+  const subsHtml = list => list.map(s => `
+    <div class="subtask-row subtask-editor">
+      <button type="button" class="check ${s.done ? "on" : ""}" data-subcheck aria-label="完成子任务" aria-pressed="${!!s.done}">${App.ICONS.check}</button>
+      <input class="input st-title ${s.done ? "done" : ""}" data-subtitle aria-label="子任务名称" placeholder="子任务名称" maxlength="200" value="${escapeHtml(s.title)}">
+      <input class="input" type="date" data-subdate aria-label="子任务预计完成日期" value="${escapeHtml(s.dueDate || "")}">
+      <button type="button" class="row-btn st-del" aria-label="删除子任务" data-subdel>${App.ICONS.close}</button>
+    </div>`).join("");
 
   const commentsHtml = comments.length ? comments.map((c) => `
     <div class="list-item" style="padding:9px 4px;align-items:flex-start">
@@ -90,7 +91,7 @@ function openTaskModal(task, opts = {}) {
       </div>
     </div>
     <div class="field">
-      <label>子任务</label>
+      <label>子任务 <span class="muted small">· 预计完成日期</span></label>
       <div class="subtask-list">${subsHtml(subs)}</div>
       <button class="btn btn-sm mt-8" data-addsub>${App.ICONS.plus}添加子任务</button>
     </div>
@@ -153,21 +154,29 @@ function openTaskModal(task, opts = {}) {
 
   /* 子任务交互 */
   const subList = m.body.querySelector(".subtask-list");
-  const subData = subs.map(s => ({ ...s }));
-  const renderSubs = () => { subList.innerHTML = subsHtml(subData); };
+  let subData = subs;
+  const draw = () => { subList.innerHTML = subsHtml(subData); };
+  const rowIndex = target => [...subList.children].indexOf(target.closest(".subtask-row"));
   m.body.querySelector("[data-addsub]").addEventListener("click", () => {
-    const title = prompt("子任务标题", "");
-    if (title && title.trim()) { subData.push({ id: App.uid(), title: title.trim(), done: false }); renderSubs(); }
+    subData.push({ id: App.uid(), title: "", dueDate: "", done: false });
+    draw();
+    subList.lastElementChild.querySelector("[data-subtitle]").focus();
   });
-  subList.addEventListener("click", (e) => {
-    const row = e.target.closest(".subtask-row");
-    if (!row) return;
-    const idx = [...subList.children].indexOf(row);
-    if (e.target.closest("[data-subdel]")) { subData.splice(idx, 1); renderSubs(); }
-    else if (e.target.closest("[data-subcheck]")) { subData[idx].done = !subData[idx].done; renderSubs(); }
-    else if (e.target.closest("[data-subtitle]")) {
-      const v = prompt("修改子任务", subData[idx].title);
-      if (v && v.trim()) { subData[idx].title = v.trim(); renderSubs(); }
+  subList.addEventListener("input", e => {
+    const item = subData[rowIndex(e.target)];
+    if (e.target.matches("[data-subdate]")) item.dueDate = e.target.value;
+    if (e.target.matches("[data-subtitle]")) item.title = e.target.value;
+  });
+  subList.addEventListener("click", e => {
+    const idx = rowIndex(e.target);
+    if (idx < 0) return;
+    if (e.target.closest("[data-subdel]")) { subData.splice(idx, 1); draw(); }
+    if (e.target.closest("[data-subcheck]")) {
+      const item = subData[idx];
+      item.done = !item.done;
+      subData = Agenda.ordered({ subtasks: subData, dueDate: m.body.querySelector("[name=dueDate]").value });
+      draw();
+      subList.children[subData.indexOf(item)].querySelector("[data-subcheck]").focus();
     }
   });
 
@@ -209,8 +218,13 @@ function openTaskModal(task, opts = {}) {
       dueDate: m.body.querySelector("[name=dueDate]").value || "",
       startDate: m.body.querySelector("[name=startDate]").value || "",
       tags: tagList,
-      subtasks: subData.map((s) => ({ id: s.id, title: s.title, done: s.done })),
+      subtasks: subData,
     };
+    const blank = subData.findIndex(s => !s.title.trim());
+    if (blank >= 0) {
+      subList.children[blank].querySelector("[data-subtitle]").focus();
+      return App.UI.toast("请填写子任务名称", "error");
+    }
     const as = m.body.querySelector("[name=assigneeId]");
     if (data.projectId) {
       if ((!data.dueDate && (isNew || task.dueDate)) || (!data.startDate && (isNew || task.startDate))) {

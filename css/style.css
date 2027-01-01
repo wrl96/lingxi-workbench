@@ -969,6 +969,15 @@ h1, h2, h3, h4 { font-weight: 600; line-height: 1.35; }
 .subtask-row .st-title.done { text-decoration: line-through; color: var(--text-3); }
 .subtask-row .st-del { color: var(--text-3); cursor: pointer; }
 .subtask-row .st-del:hover { color: var(--danger); }
+.subtask-row .st-title { min-width: 0; overflow-wrap: anywhere; }
+.subtask-row time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.subtask-editor { display: grid; grid-template-columns: 22px minmax(0,1fr) 150px 30px; gap: 8px; }
+.subtask-editor input.input { min-width: 0; width: 100%; padding: 7px 8px; font-size: 13px; }
+@media (max-width: 580px) {
+  .subtask-editor { grid-template-columns: 22px minmax(0,1fr) 30px; }
+  .subtask-editor [data-subdate] { grid-column: 2; grid-row: 2; }
+  .subtask-editor [data-subdel] { grid-column: 3; grid-row: 1; }
+}
 
 /* 工具 */
 .mt-4 { margin-top: 4px; } .mt-8 { margin-top: 8px; } .mt-12 { margin-top: 12px; } .mt-16 { margin-top: 16px; } .mt-24 { margin-top: 24px; }
