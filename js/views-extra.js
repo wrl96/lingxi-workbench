@@ -191,38 +191,6 @@ function openMilestoneModal(ms, defaults = {}) {
   if (!isNew) m.foot.querySelector("[data-del]").addEventListener("click", () => deleteMilestone(ms, m));
 }
 
-function openEventModal(ev, defaults = {}) {
-  const isNew = !ev;
-  const projOptions = [{ value: "", label: "个人日程" }].concat(resourceProjects(ev));
-  const body = `
-    <div class="field"><label>事件标题 <span class="req">*</span></label><input class="input" name="title" value="${escapeHtml(ev ? ev.title : "")}" placeholder="例如：版本评审会"></div>
-    <div class="form-grid">
-      <div class="field"><label>日期 <span class="req">*</span></label><input class="input" type="date" name="date" value="${escapeHtml(ev ? ev.date : (defaults.date || App.todayStr()))}"></div>
-      <div class="field"><label>关联项目</label>${App.UI.selectHtml("projectId", projOptions, ev ? ev.projectId || "" : defaults.projectId || "")}</div>
-    </div>
-    <div class="field"><label>描述</label><textarea class="textarea" name="desc" rows="3">${escapeHtml(ev ? ev.desc || "" : "")}</textarea></div>`;
-  const footer = `${!isNew ? `<button class="btn btn-danger" data-del style="margin-right:auto">${App.ICONS.trash}删除</button>` : ""}<button class="btn" data-cancel>取消</button><button class="btn btn-primary" data-save>${App.ICONS.check}保存</button>`;
-  if (resourceLocked(ev)) return showReadOnlyResource("查看日程", body);
-  const m = App.UI.modal({ title: isNew ? "新建日程" : "编辑日程", body, footer, width: "narrow" });
-  const save = async () => {
-    const title = m.body.querySelector("[name=title]").value.trim();
-    const date = m.body.querySelector("[name=date]").value;
-    if (!title || !date) { App.UI.toast("标题和日期必填", "error"); return; }
-    const data = { title, date, projectId: m.body.querySelector("[name=projectId]").value || null, desc: m.body.querySelector("[name=desc]").value.trim() };
-    try {
-      if (isNew) await App.DB.events.create(data); else await App.DB.events.update(ev.id, data);
-      m.close(); App.UI.toast(isNew ? "日程已创建" : "日程已更新"); App.render();
-    } catch (e) { App.UI.toast(e.message, "error"); }
-  };
-  m.foot.querySelector("[data-save]").addEventListener("click", save);
-  m.foot.querySelector("[data-cancel]").addEventListener("click", () => m.close());
-  if (!isNew) m.foot.querySelector("[data-del]").addEventListener("click", async () => {
-    const ok = await App.UI.confirm({ title: "删除日程", text: `确定删除「${ev.title}」吗？`, okText: "删除", danger: true });
-    if (!ok) return;
-    await App.DB.events.remove(ev.id); m.close(); App.UI.toast("已删除"); App.render();
-  });
-}
-
 /* ================= 甘特图 ================= */
 const ganttView = {
   proj: "all",
@@ -312,82 +280,6 @@ const ganttView = {
     el.querySelectorAll("[data-proj]").forEach((c) => c.addEventListener("click", () => { this.proj = c.dataset.proj; App.render(); }));
     el.querySelectorAll("[data-new-task]").forEach((b) => b.addEventListener("click", () => openTaskModal(null, { defaults: { projectId: this.proj !== "all" ? this.proj : null } })));
     el.querySelectorAll("[data-new-ms]").forEach((b) => b.addEventListener("click", () => openMilestoneModal(null, { projectId: this.proj !== "all" ? this.proj : null })));
-  },
-};
-
-/* ================= 日历 ================= */
-const calendarView = {
-  year: new Date().getFullYear(),
-  month: new Date().getMonth(),
-  render() {
-    const S = App.DB.state;
-    const y = this.year, mo = this.month;
-    const first = new Date(y, mo, 1);
-    const startDow = first.getDay();
-    const daysInMonth = new Date(y, mo + 1, 0).getDate();
-    const today = App.todayStr();
-    const eventsByDay = {};
-    S.events.forEach((e) => { if (e.date) (eventsByDay[e.date] = eventsByDay[e.date] || []).push(e); });
-    const tasksByDay = {};
-    S.tasks.forEach((t) => { if (t.dueDate && App.isActiveTask(t)) (tasksByDay[t.dueDate] = tasksByDay[t.dueDate] || []).push(t); });
-
-    let cells = "";
-    for (let i = 0; i < startDow; i++) cells += `<div class="cal-cell muted" style="background:transparent;border:none"></div>`;
-    for (let d = 1; d <= daysInMonth; d++) {
-      const ds = `${y}-${String(mo + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-      const evs = eventsByDay[ds] || [];
-      const ts = tasksByDay[ds] || [];
-      const isToday = ds === today;
-      cells += `
-      <div class="cal-cell card" data-day="${ds}" style="min-height:86px;cursor:pointer;padding:6px;display:flex;flex-direction:column;gap:3px">
-        <span class="small ${isToday ? "cal-today" : ""}" style="${isToday ? "width:22px;height:22px;border-radius:50%;background:var(--primary);color:#fff;display:grid;place-items:center;font-weight:700" : ""}">${d}</span>
-        ${evs.slice(0, 2).map((e) => `<span class="cal-chip" style="background:var(--primary-soft);color:var(--primary)">${escapeHtml(e.title.length > 8 ? e.title.slice(0, 8) + "…" : e.title)}</span>`).join("")}
-        ${ts.length ? `<span class="cal-chip" style="background:var(--warning-soft);color:var(--warning)">${ts.length} 个任务到期</span>` : ""}
-        ${evs.length > 2 ? `<span class="small muted">+${evs.length - 2}</span>` : ""}
-      </div>`;
-    }
-
-    const weekHead = ["日", "一", "二", "三", "四", "五", "六"].map((w) => `<div class="small muted" style="text-align:center;padding:6px 0;font-weight:700">周${w}</div>`).join("");
-    const monthEvents = S.events.filter((e) => e.date && e.date.startsWith(`${y}-${String(mo + 1).padStart(2, "0")}`)).sort((a, b) => a.date.localeCompare(b.date));
-
-    return `
-    <div class="view">
-      <div class="page-head"><div><div class="page-title">日历</div><div class="page-desc">${y} 年 ${mo + 1} 月 · 日程与任务到期一览</div></div>
-      <div class="page-actions">
-        <button class="btn" data-prev>${App.ICONS.chevronLeft}上月</button>
-        <button class="btn" data-now>本月</button>
-        <button class="btn" data-next>下月${App.ICONS.chevronRight}</button>
-        <button class="btn btn-primary" data-new>${App.ICONS.plus}新建日程</button>
-      </div></div>
-      <div class="grid" style="grid-template-columns:1fr 300px;gap:16px">
-        <div>
-          <div class="card" style="padding:12px">
-            <div class="grid" style="grid-template-columns:repeat(7,1fr);gap:6px">${weekHead}</div>
-            <div class="grid" style="grid-template-columns:repeat(7,1fr);gap:6px">${cells}</div>
-          </div>
-        </div>
-        <div>
-          <div class="section-head"><span class="section-title">本月日程</span><span class="section-sub">${monthEvents.length} 项</span></div>
-          <div class="card card-pad">
-            ${monthEvents.length ? monthEvents.map((e) => {
-              const p = S.projects.find((x) => x.id === e.projectId);
-              return `<div class="list-item" data-ev="${e.id}"><span class="proj-dot" style="background:${p ? p.color : "var(--primary)"}"></span><div class="flex-1" style="min-width:0"><div class="li-title ellipsis">${escapeHtml(e.title)}</div><div class="li-sub">${App.fmtDate(e.date)}${p ? " · " + escapeHtml(p.name) : ""}</div></div></div>`;
-            }).join("") : `<div class="muted small" style="padding:10px 4px">本月暂无日程，点击日期可快速创建</div>`}
-          </div>
-        </div>
-      </div>
-    </div>`;
-  },
-  bind(el) {
-    el.querySelector("[data-prev]").addEventListener("click", () => { this.month--; if (this.month < 0) { this.month = 11; this.year--; } App.render(); });
-    el.querySelector("[data-next]").addEventListener("click", () => { this.month++; if (this.month > 11) { this.month = 0; this.year++; } App.render(); });
-    el.querySelector("[data-now]").addEventListener("click", () => { this.year = new Date().getFullYear(); this.month = new Date().getMonth(); App.render(); });
-    el.querySelector("[data-new]").addEventListener("click", () => openEventModal(null));
-    el.querySelectorAll("[data-day]").forEach((c) => c.addEventListener("click", () => openEventModal(null, { date: c.dataset.day })));
-    el.querySelectorAll("[data-ev]").forEach((row) => row.addEventListener("click", () => {
-      const e = App.DB.state.events.find((x) => x.id === row.dataset.ev);
-      if (e) openEventModal(e);
-    }));
   },
 };
 
@@ -600,7 +492,7 @@ const filesView = {
   render() {
     const S = App.DB.state;
     const list = S.files.slice().sort((a, b) => b.createdAt - a.createdAt);
-    const uploaderName = (id) => { const u = S.members.find((m) => m.userId === id); return u && u.user ? u.user.displayName : "我"; };
+    const uploaderName = id => WorkflowUI.names([id]);
     const rows = list.map((f) => {
       const p = S.projects.find((x) => x.id === f.projectId);
       return `

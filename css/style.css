@@ -1051,12 +1051,52 @@ h1, h2, h3, h4 { font-weight: 600; line-height: 1.35; }
 }
 
 /* ---------- 日历 ---------- */
-.cal-cell { border-radius: 10px; transition: border-color var(--dur), background var(--dur); }
-.cal-cell:hover { border-color: var(--primary); background: var(--primary-soft); }
-.cal-chip {
-  font-size: 10.5px; font-weight: 600;
-  padding: 1px 6px; border-radius: 6px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.calendar-layout { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 30%, 400px); align-items: start; gap: 18px; }
+.month-card, .agenda { padding: 18px; min-width: 0; }
+.month-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 16px; }
+.month-nav strong { font-size: 17px; margin-right: auto; }
+.month-nav button { padding: 6px 9px; }
+.month-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal-week { text-align: center; color: var(--text-2); padding: 6px; font-size: 13px; }
+.cal-cell { min-height: 102px; border: 1px solid var(--border); border-radius: 9px; display: flex; flex-direction: column; gap: 3px; padding: 4px; }
+.cal-cell.today { border-color: var(--primary); }
+.cal-cell:hover { background: var(--surface-2); }
+.cal-day { display: block; width: 100%; min-height: 24px; text-align: left; padding: 3px 5px; border-radius: 6px; color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; }
+.today .cal-day { color: white; background: var(--primary); font-weight: 600; }
+.cal-chip, .cal-more { display: block; border-radius: 4px; text-align: left; padding: 2px 4px; color: var(--primary); font-size: 12px; }
+.cal-chip { background: var(--primary-soft); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cal-chip.event { background: var(--teal-soft); color: var(--text); border-left: 3px solid var(--teal); }
+.cal-chip:hover, .agenda-item:hover { background: var(--surface-3); }
+.agenda-day { padding: 12px 0; border-top: 1px solid var(--border); scroll-margin-top: 20px; }
+.agenda-day:last-child { padding-bottom: 0; }
+.agenda-day h3 { font-weight: 600; font-size: 13px; color: var(--text-2); margin: 0 0 4px; }
+.agenda-day h3.today { color: var(--primary); }
+.agenda-item { padding: 7px 4px; display: flex; width: 100%; gap: 8px; line-height: 1.5; font-size: 14px; text-align: left; color: var(--text); border-radius: 6px; }
+.agenda-item svg { width: 16px; height: 16px; color: var(--primary); flex: none; margin-top: 2px; }
+.agenda-item.event svg { color: var(--teal); }
+.agenda-item span { overflow-wrap: anywhere; }
+.calendar-index .finished span { text-decoration: line-through; color: var(--text-3); }
+@media (max-width: 1120px) {
+  .calendar-layout { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 720px) {
+  .month-card, .agenda { padding: 12px; }
+  .month-nav strong { font-size: 15px; }
+  .month-grid { gap: 2px; }
+  .cal-cell { padding: 1px; min-height: 50px; display: flex; flex-direction: row; flex-wrap: wrap; align-content: start; justify-content: center; gap: 2px; }
+  .cal-day { text-align: center; padding: 4px 0; }
+  .cal-chip { width: 9px; height: 9px; padding: 0; background: var(--primary); border-radius: 50%; }
+  .cal-chip.event { background: var(--teal); border: none; }
+  .cal-chip span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .cal-more { font-size: 10px; padding: 0; }
+  .calendar-index .page-actions { flex-wrap: wrap; }
+  .calendar-index .page-actions .btn { font-size: 13px; padding: 8px; }
+}
+@media (max-width: 360px) {
+  .month-card { padding-inline: 8px; }
+  .month-nav { gap: 3px; }
+  .month-nav strong { font-size: 14px; }
+  .month-nav button { padding-inline: 5px; }
 }
 
 /* 通知角标 */

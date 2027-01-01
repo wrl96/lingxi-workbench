@@ -53,7 +53,7 @@ function makeFrontCtx(token) {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   if (token) ctx.localStorage.setItem("lingxi-token", token);
-  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/agenda.js", "js/attachments.js", "js/workflow.js", "js/project-workflow.js", "js/views-modal.js", "js/views.js", "js/accounts.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
+  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/agenda.js", "js/attachments.js", "js/workflow.js", "js/project-workflow.js", "js/views-modal.js", "js/views.js", "js/accounts.js", "js/calendar.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
     vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8"), ctx, { filename: f }));
 
   // DOM stub（足够支撑 render/bind 不抛错）
@@ -238,7 +238,7 @@ function makeFrontCtx(token) {
   ok(!App.DB.state.canvas.some((x) => x.id === cv2.id), "画布删除（DELETE /api/canvas/:id）成功");
   const ms = await App.DB.milestones.create({ title: "v2.0", projectId: App.DB.state.projects[0].id, startDate: "2026-08-01", endDate: "2026-09-01" });
   ok(App.DB.state.milestones.some((x) => x.id === ms.id), "里程碑创建成功");
-  const ev = await App.DB.events.create({ title: "评审会", date: "2026-08-28", projectId: App.DB.state.projects[0].id });
+  const ev = await App.DB.events.create({ title: "评审会", date: "2026-08-28", participantIds: [reg2.data.user.id] });
   ok(App.DB.state.events.some((x) => x.id === ev.id), "日历事件创建成功");
   const cl = await App.DB.clients.create({ title: "示例客户", projectId: App.DB.state.projects[0].id });
   ok(App.DB.state.clients.some((x) => x.id === cl.id), "客户创建成功");

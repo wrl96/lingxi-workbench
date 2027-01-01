@@ -72,4 +72,4 @@ async function test() {
   assert.equal((await call(fresh.token, "projects"))[0].id, project.id);
   console.log("账号管理、全局只读、人员隔离、手机号与凭据失效验证通过");
 }
-test().catch(e => { console.error(e); process.exitCode = 1; }).finally(stop.bind(null, "SIGTERM"));
+test().catch(e => { console.error(e); process.exitCode = 1; }).finally(() => stop());

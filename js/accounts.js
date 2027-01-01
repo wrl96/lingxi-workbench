@@ -70,10 +70,13 @@ Views.accounts = { title: "账号管理", view: (() => {
           ${u ? `<div class="field"><label for="account-email">邮箱</label><input class="input" id="account-email" name="email" type="email" maxlength="120" value="${esc(u.email)}"></div>` : ""}`}
         ${reset || !u ? `<div class="field"><label for="account-password">${reset ? "新密码" : "初始密码"}</label>
           <input class="input" id="account-password" name="${reset ? "newPassword" : "password"}" type="password" autocomplete="new-password" placeholder="至少 8 位" required minlength="8" maxlength="256"></div>` : ""}
-        ${reset ? '<p class="hint">原登录会话和日历订阅链接将失效。</p>' : ""}
+        ${reset ? '<p class="hint">原登录会话和日历订阅链接将失效。</p>' : u ? '<p class="hint" data-impact hidden>更换登录账号会使原登录会话和日历订阅链接失效。</p>' : ""}
       </form>`;
       const m = App.UI.modal({ title, width: "narrow", body, footer: `<button class="btn" data-cancel>取消</button><button class="btn btn-primary" data-save>${reset ? "确认重置" : "保存"}</button>` });
       const form = m.body.querySelector("form"), submit = m.foot.querySelector("[data-save]");
+      if (u && !reset) form.elements.username.oninput = e => {
+        form.querySelector("[data-impact]").hidden = e.target.value === u.username;
+      };
       m.foot.querySelector("[data-cancel]").onclick = () => m.close();
       submit.onclick = () => form.requestSubmit();
       form.onsubmit = async e => {

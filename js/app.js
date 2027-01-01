@@ -236,7 +236,7 @@
         if (changed) await App.DB.bootstrap();
         if (editing()) return;
         lastDay = App.todayStr();
-        if (["dashboard", "tasks", "kanban", "projects", "notifications"].includes(App.Router.current?.view)) {
+        if (["dashboard", "tasks", "kanban", "projects", "calendar", "notifications"].includes(App.Router.current?.view)) {
           const content = document.getElementById("content");
           const top = content.scrollTop;
           const left = content.querySelector(".kanban-wrap")?.scrollLeft;
@@ -306,7 +306,7 @@
     reg.view.bind(content, route.param);
     const readOnlyBoard = route.view === "kanban" &&
       S().projects.some(p => p.id === kanbanView.project && !p.permissions.createTask);
-    document.querySelector("[data-quick-task]").hidden = route.view === "tasks" || readOnlyBoard;
+    document.querySelector("[data-quick-task]").hidden = ["tasks", "accounts", "calendar"].includes(route.view) || readOnlyBoard;
     if (route.view === "tasks" && route.param?.startsWith("t_")) {
       const task = S().tasks.find(t => t.id === route.param);
       history.replaceState(null, "", "#/tasks");

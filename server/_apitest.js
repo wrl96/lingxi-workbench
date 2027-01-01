@@ -105,7 +105,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(cv.status === 200 && cv.data.type === "swot", "SWOT 画布创建成功");
   const ms = await api("POST", "/api/milestones", { title: "v1.0 发布", startDate: "2026-08-01", endDate: "2026-09-01", projectId: pid }, tokA);
   ok(ms.status === 200, "里程碑创建成功");
-  const ev = await api("POST", "/api/events", { title: "版本评审会", date: "2026-08-28", projectId: pid }, tokA);
+  const ev = await api("POST", "/api/events", { title: "版本评审会", date: "2026-08-28", participantIds: [regB.data.user.id] }, tokA);
   ok(ev.status === 200, "日历事件创建成功");
 
   console.log("== 数据隔离 ==");

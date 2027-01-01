@@ -182,6 +182,10 @@ function visibleItems(user, collection) {
     return db.comments.filter(c => ids.has(c.taskId));
   }
   const projects = new Set(visibleProjectIds(user));
+  if (collection === "events") {
+    return db.events.filter(e => e.projectId ? projects.has(e.projectId) :
+      e.userId === user.id || e.participantIds?.includes(user.id));
+  }
   return db[collection].filter(item => item.projectId ? projects.has(item.projectId) : item.userId === user.id);
 }
 

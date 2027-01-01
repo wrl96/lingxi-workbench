@@ -9,6 +9,7 @@ const fs = require("fs");
 const path = require("path");
 const DB = require("./db");
 const Agent = require("./agent");
+const Calendar = require("./calendar");
 const Mail = require("./mail");
 
 const PORT = process.env.PORT || 3000;
@@ -222,7 +223,11 @@ on("POST", "/api/import", async (req, res, body, user) => {
     count++;
   }
   pick(d.timeLogs).forEach((l) => { if (l && l.minutes) { db.timeLogs.push({ id: DB.uid("l_"), taskId: null, minutes: Math.round(l.minutes), date: l.date || DB.dayStr(), note: String(l.note || "").slice(0, 200), userId: user.id, createdAt: DB.now() }); count++; } });
-  pick(d.events).forEach((e) => { if (e && e.title && e.date) { db.events.push({ id: DB.uid("e_"), projectId: null, title: String(e.title).slice(0, 120), date: e.date, desc: String(e.desc || ""), userId: user.id, createdAt: DB.now() }); count++; } });
+  for (const e of pick(d.events)) {
+    if (!e?.title || !e.date) continue;
+    Calendar.save(user, { title: e.title, date: e.date, desc: e.desc });
+    count++;
+  }
   ok(res, { ok: true, count });
 });
 
@@ -494,8 +499,30 @@ function projectResource(col, uidPrefix) {
 projectResource("clients", "c_");
 projectResource("ideas", "i_");
 projectResource("milestones", "ms_");
-projectResource("events", "e_");
 projectResource("retros", "rt_");
+
+on("GET", "/api/events", (req, res, _b, user) => ok(res, DB.visibleItems(user, "events")));
+on("POST", "/api/events", (req, res, body, user) => {
+  ok(res, createOnce(user, "event", body, () => Calendar.save(user, body),
+    id => db.events.find(e => e.id === id && e.userId === user.id)));
+});
+on("PUT", "/api/events/:id", (req, res, body, user, [id]) => {
+  const event = DB.editOne("events", id);
+  check(event, "日程不存在", 404);
+  ok(res, Calendar.save(user, body, event));
+});
+on("DELETE", "/api/events/:id", (req, res, body, user, [id]) => {
+  const event = db.events.find(e => e.id === id);
+  check(event, "日程不存在", 404);
+  Calendar.remove(user, event, body);
+  ok(res, { ok: true });
+});
+on("GET", "/api/calendar/subscription", (req, res, _b, user) => ok(res, { enabled: !!user.calendarKey }));
+on("POST", "/api/calendar/subscription", (req, res, _b, user) => ok(res, Calendar.issue(user)));
+on("DELETE", "/api/calendar/subscription", (req, res, _b, user) => {
+  delete user.calendarKey;
+  ok(res, { ok: true });
+});
 
 /* 画布特殊处理：type 校验 */
 on("POST", "/api/canvas", async (req, res, body, user) => {
@@ -1074,6 +1101,13 @@ function validateInput(value, depth = 0) {
 }
 
 async function handleApi(req, res, pathname) {
+  const feed = pathname.match(/^\/api\/calendar\/feed\/([a-zA-Z0-9_-]{43})\.ics$/);
+  if (feed && ["GET", "HEAD"].includes(req.method)) {
+    const data = Calendar.feed(feed[1]);
+    res.writeHead(200, { "Content-Type": "text/calendar; charset=utf-8", "Content-Length": Buffer.byteLength(data) });
+    res.end(req.method === "GET" ? data : undefined);
+    return;
+  }
   const route = routes.find(r => r.method === req.method && r.rx.test(pathname));
   check(route, "接口不存在", 404);
   const params = pathname.match(route.rx).slice(1);
@@ -1142,10 +1176,11 @@ const server = http.createServer(async (req, res) => {
 
 DB.initialize().then(() => server.listen(PORT, HOST, () => {
   Agent.startScheduler();
+  Calendar.startReminders();
   console.log("==============================================");
   console.log("  灵犀工作台 · 服务已启动");
   console.log(`  监听地址  →  http://${HOST}:${PORT}`);
-  console.log("  首次使用：注册第一个账号将自动成为管理员");
+  if (!db.users.length) console.log("  首个注册账号将成为超级管理员");
   console.log("  Agent 调度器：已启动");
   console.log("==============================================");
 })).catch(err => {

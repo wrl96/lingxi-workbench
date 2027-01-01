@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 
 const dir = __dirname;
-const FE_FILES = ["js/core.js", "js/workflow.js", "js/project-workflow.js", "js/agent-chat.js", "js/views.js", "js/accounts.js", "js/views-extra.js", "js/views-modal.js", "js/views-agent.js", "js/app.js", "js/ui.js"];
+const FE_FILES = ["js/core.js", "js/workflow.js", "js/project-workflow.js", "js/agent-chat.js", "js/views.js", "js/accounts.js", "js/calendar.js", "js/views-extra.js", "js/views-modal.js", "js/views-agent.js", "js/app.js", "js/ui.js"];
 const BE_FILE = "server/server.js";
 
 /* ---------- 前端调用提取 ---------- */
@@ -67,7 +67,7 @@ function extractBackend() {
     { method: "GET", pattern: "/api/notes" }, { method: "POST", pattern: "/api/notes" },
     { method: "PUT", pattern: "/api/notes/:id" }, { method: "DELETE", pattern: "/api/notes/:id" },
   ];
-  for (const col of ["clients", "ideas", "milestones", "events", "retros"]) {
+  for (const col of ["clients", "ideas", "milestones", "retros"]) {
     DYNAMIC.push({ method: "GET", pattern: `/api/${col}` }, { method: "POST", pattern: `/api/${col}` },
       { method: "PUT", pattern: `/api/${col}/:id` }, { method: "DELETE", pattern: `/api/${col}/:id` });
   }

@@ -10,7 +10,7 @@ const Agenda = (() => {
   function entries({ projects, tasks, events }) {
     const names = new Map(projects.map(p => [p.id, p.name]));
     const items = events.map(e => ({
-      id: e.id, key: "event:" + e.id, kind: "event", title: e.title, date: e.date, updated: e.updatedAt || e.createdAt,
+      id: e.id, key: "event:" + e.id, kind: "event", title: e.title, date: e.date,
     }));
     for (const t of tasks) {
       const name = t.projectId ? names.get(t.projectId) || "抄送任务" : "个人任务";
@@ -21,7 +21,7 @@ const Agenda = (() => {
         items.push({
           key: `task:${t.id}${sub ? ":" + (sub.id || i) : ""}`, id: t.id, kind: "task", date,
           title: [name, t.title, sub?.title].filter(Boolean).join(" - "),
-          done: t.colId === "col_done" || !!sub?.done, updated: t.updatedAt || t.createdAt,
+          done: t.colId === "col_done" || !!sub?.done, shortTitle: sub?.title || t.title,
         });
       });
     }
