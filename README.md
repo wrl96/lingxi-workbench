@@ -49,6 +49,8 @@
 - **任务验收**仅限任务和项目的抄送人，任意一人确认即可。抄送人可以编辑未完成的任务、评论、直接验收完成，也可以退回已提交的任务并说明原因。没有抄送人时需先补选才能提交。
 - **修改密码**在「设置 → 个人」中输入当前密码和两遍新密码。改密后所有设备都需要重新登录。
 - **时间进度**按任务开始和截止日期自动计算，列表、详情和看板使用同一规则。可以更新文字进展，时间进度达到 100% 仍需抄送人验收。
+- **任务分组与子任务**列表、批量表格可按任务责任人分组。子任务可以填写预计完成日期，留空时沿用主任务截止日。已完成项划线排在最后，勾选子任务不改变主任务验收状态。
+- **日历**按日期汇总可见任务和日程。有子任务时只显示子任务，点击即可进入任务详情。新建日程可以选择提醒人员，留空即为个人日程。
 - **项目任务评论**支持一次选取或分次追加多个附件，每条评论最多 10 个文件、合计 20 MB，可以只发附件。能查看该任务的人可在任务动态中逐个下载。删除评论、任务或项目时会一并清理对应附件。
 - 💡 **团队工具箱**：想法投票、SWOT / 精益等 7 种画布、客户管理、回顾复盘一应俱全。
 - 🤖 **内置 Agent 助手**：一键周报、逾期扫描、跨实体联动分析（健康诊断 / 依赖链 / 负载 / 风险雷达），并支持**自然语言对话驱动操作**——可对接 LLM，说人话就能建任务、改状态、查进度。
@@ -65,7 +67,9 @@ docker compose up -d --wait postgres
 npm start
 ```
 
-浏览器访问 [本地项目页](http://127.0.0.1:3000/#/projects)。空库首位注册用户是系统管理员。多角色联调请用不同浏览器配置文件注册不同账号，在项目中选择人员。已迁移的账号可以用原密码登录，侧栏底部可退出。
+浏览器访问 [本地项目页](http://127.0.0.1:3000/#/projects)。空库首个注册账号成为超级管理员，请先在受控环境完成注册。既有管理员权限自动沿用。新用户使用中国大陆 11 位手机号自行注册，当前仅做格式和唯一性校验。老账号仍可用原账号和密码登录。
+
+超级管理员可从侧栏「账号管理」新增、编辑、停用、启用账号或重置密码。停用、修改登录账号或修改密码会使旧登录会话和订阅链接失效。管理员可以查看全部项目及个人业务记录，项目编辑、任务派发和验收仍按项目角色判定。
 
 数据库只绑定 `127.0.0.1:55439`，端口可在 `.env` 通过 `PGPORT` 修改。数据保存在 Compose 命名卷中。再次启动只需执行最后两条命令。
 
@@ -101,6 +105,12 @@ npm start
 ![甘特图](docs/screenshots/gantt.png)
 
 ### 日历 · 月历视图
+
+在「日历 → 订阅日历」生成并复制链接，粘贴到手机日历的「添加订阅日历」。请使用能从手机访问的 HTTPS 站点生成链接。链接仅在生成时显示，重置或停止订阅后旧链接立即失效。刷新频率由日历客户端决定。
+
+日历订阅按 [iCalendar 格式（RFC 5545）](https://www.rfc-editor.org/rfc/rfc5545.html) 输出全天条目，仅含可见的名称、日期和完成标记。管理员的链接覆盖全员，持有链接即可读取，切勿公开。部署时避免在反向代理访问日志中记录订阅路径。
+
+日程发起人可以编辑日程，发起人和超级管理员可删除。新建或更新时通知所选人员。北京时间当天 9 点起，工作台会向发起人和所选人员发送一次当日提醒。当日 9 点后新增的日程即时通知所选人员。历史项目日程保留原可见范围和项目锁定规则。
 
 ![日历](docs/screenshots/calendar.png)
 
@@ -144,7 +154,8 @@ npm start
 | 模块 | 入口路径 | 代码位置 | 详细描述 |
 | ---- | -------- | -------- | -------- |
 | 📊 甘特图 | `?v=gantt` | `js/views-extra.js` | 时间排期。月刻度时间轴，按任务起止日期渲染任务条，叠加里程碑菱形标记与「今天」参考线，直观呈现任务并行与延期。 |
-| 📅 日历 | `?v=calendar` | `js/views-extra.js` | 月历视图。展示日程（events）与任务截止日期，点击日期查看当天安排。 |
+| 📅 日历 | `#/calendar` | `js/calendar.js`、`js/agenda.js` | 月历、到期清单、人员提醒和日历订阅。 |
+| 账号管理 | `#/accounts` | `js/accounts.js` | 超级管理员查询和维护账号。 |
 | 🚩 里程碑 | `?v=milestones` | `js/views-extra.js` | 阶段目标。里程碑以「任务组」模型组织，关联任务完成后自动汇总进度；时间线展示各里程碑节点。 |
 | 📈 报告中心 | `?v=reports` | `js/views-extra.js` | 数据统计。30 天工时趋势、按项目 / 成员 / 客户的工时报表，支持 CSV 导出。 |
 | 💡 想法 | `?v=ideas` | `js/views-extra.js` | 创意收集。团队成员提交想法并投票；状态流转（新想法 → 评估中 → 已采纳 → 已关闭）；可关联项目。 |
@@ -227,7 +238,7 @@ npm run test:image
 
 | 方法 | 路径 | 说明 |
 | ---- | ---- | ---- |
-| POST | `/api/auth/register` | 注册账号（首个注册者自动成为系统管理员） |
+| POST | `/api/auth/register` | 新账号的 `username` 使用 11 位手机号，首个账号成为超级管理员 |
 | POST | `/api/auth/login` | 登录获取 Token |
 | POST | `/api/auth/logout` | 注销当前会话 |
 | GET | `/api/me` | 获取当前用户信息 |
@@ -253,15 +264,18 @@ npm run test:image
 | PUT / DELETE | `/api/columns/:id` | 更新 / 删除列 |
 | GET / POST | `/api/tasks` | 任务列表 / 新建任务 |
 | PUT / DELETE | `/api/tasks/:id` | 更新 / 删除任务 |
-| POST | `/api/tasks/:id/transition` | progress / submit / approve / reject / addReviewers / reopen |
+| POST | `/api/tasks/:id/transition` | progress / submit / approve / reject / addReviewers / reopen / subtask。勾选子任务传 `subtaskId`、`done` 和 `expectedRevision` |
 | GET / POST | `/api/timeLogs` | 工时日志列表 / 记录工时 |
 | DELETE | `/api/timeLogs/:id` | 删除工时记录 |
 
-### 项目资源（客户 / 想法 / 里程碑 / 日程 / 画布）
+### 项目资源与日历
 
 | 方法 | 路径 | 说明 |
 | ---- | ---- | ---- |
-| GET / POST | `/api/clients` `/api/ideas` `/api/milestones` `/api/events` | 各资源列表 / 新建 |
+| GET / POST | `/api/clients` `/api/ideas` `/api/milestones` | 各资源列表 / 新建 |
+| GET / POST | `/api/events` | 日程列表 / 新建，`participantIds` 可为空 |
+| PUT / DELETE | `/api/events/:id` | 编辑 / 删除日程 |
+| GET / POST / DELETE | `/api/calendar/subscription` | 查询状态 / 生成或重置订阅链接 / 撤销链接 |
 | PUT / DELETE | `/api/clients/:id` 等 | 按 id 更新 / 删除 |
 | POST / PUT / DELETE | `/api/canvas` `/api/canvas/:id` | 画布（含 7 种模板类型）增改删 |
 | POST | `/api/ideas/:id/vote` | 对想法投票 |
@@ -306,7 +320,8 @@ npm run test:image
 | GET | `/api/tasks/export.csv` | 导出任务 CSV |
 | GET / POST | `/api/mail/config` | 读取 / 保存 SMTP 配置 |
 | POST | `/api/mail/test` | 发送测试邮件 |
-| GET / POST | `/api/users` | 用户列表 / 新建用户（仅管理员） |
+| GET / POST | `/api/users` | 账号列表 / 新增账号（仅超级管理员） |
+| PUT | `/api/users/:id` | 编辑资料、启停账号或重置密码，须提供 `expectedRevision`，限超级管理员 |
 | POST | `/api/seed` | 生成示例数据（仅管理员） |
 
 > 前后端接口一致性由 `_apicheck.js` 校验：前端调用的每个端点都必须能在后端找到对应路由，避免出现悬空请求。
