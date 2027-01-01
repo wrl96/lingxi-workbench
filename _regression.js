@@ -53,7 +53,7 @@ function makeFrontCtx(token) {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   if (token) ctx.localStorage.setItem("lingxi-token", token);
-  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/attachments.js", "js/workflow.js", "js/project-workflow.js", "js/views-modal.js", "js/views.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
+  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/agenda.js", "js/attachments.js", "js/workflow.js", "js/project-workflow.js", "js/views-modal.js", "js/views.js", "js/accounts.js", "js/calendar.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
     vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8"), ctx, { filename: f }));
 
   // DOM stub（足够支撑 render/bind 不抛错）
@@ -80,7 +80,7 @@ function makeFrontCtx(token) {
   }
 
   console.log("== 认证与数据准备 ==");
-  const reg = await api("POST", "/api/auth/register", { username: "tester", password: "pass1234", displayName: "测试员" });
+  const reg = await api("POST", "/api/auth/register", { username: "13900000000", password: "pass1234", displayName: "测试员" });
   ok(reg.status === 200 && reg.data.user.role === "owner", "注册成功且为首位管理员");
   const token = reg.data.token;
   const seed = await api("POST", "/api/seed", null, token);
@@ -133,7 +133,7 @@ function makeFrontCtx(token) {
   await App.DB.deleteComment(attached.id);
 
   // 多用户视角：第二用户能看到项目任务（协同数据可见）
-  const reg2 = await api("POST", "/api/auth/register", { username: "buddy", password: "pass1234", displayName: "伙伴" });
+  const reg2 = await api("POST", "/api/auth/register", { username: "13900000001", password: "pass1234", displayName: "伙伴" });
   await api("POST", `/api/projects/${App.DB.state.projects[0].id}/members`, { userId: reg2.data.user.id, role: "editor" }, token);
   const f2 = makeFrontCtx(reg2.data.token);
   await f2.ctx.App.DB.bootstrap();
@@ -191,13 +191,20 @@ function makeFrontCtx(token) {
     "gantt", "calendar", "clients", "ideas", "canvas", "milestones", "files", "notifications"];
   const Views = vm.runInContext("Views", f1.ctx);
   const projectsView = Views.projects.view;
-  const groups = projectsView.byOwner([{ ownerId: "a" }, { ownerId: "b" }, { ownerId: "a" }]);
-  ok(groups.length === 2 && groups[0].projects.length === 2, "负责人分组按账号区分同名人员");
+  const groups = vm.runInContext("byPerson", f1.ctx)([{ ownerId: "a" }, { ownerId: "b" }, { ownerId: "a" }], "ownerId");
+  ok(groups.length === 2 && groups[0].items.length === 2, "负责人分组按账号区分同名人员");
   f1.ctx.localStorage.setItem(projectsView.groupingKey, "owner");
   const grouped = projectsView.render();
   ok(grouped.includes("owner-group") && grouped.includes("#/tasks/proj:" + draft.projectId), "按负责人分组保留项目详情入口");
   f1.ctx.localStorage.removeItem(projectsView.groupingKey);
   ok(!projectsView.render().includes("owner-group"), "关闭分组显示完整项目列表");
+  const tasksView = Views.tasks.view;
+  f1.ctx.localStorage.setItem(tasksView.groupingKey, "owner");
+  ok(tasksView.render().includes("owner-group") && !projectsView.render().includes("owner-group"), "任务按责任人分组，独立记忆偏好");
+  tasksView.mode = "table";
+  ok(tasksView.render().includes("owner-group") && tasksView.render().includes("data-batch="), "分组表格保留批量操作");
+  tasksView.mode = "list";
+  f1.ctx.localStorage.removeItem(tasksView.groupingKey);
   const projectUI = vm.runInContext("ProjectUI", f1.ctx);
   const submission = { action: "submit", userId: App.DB.state.user.id, createdAt: Date.now(), content: "<验收清单>" };
   const review = { id: draft.projectId, status: "review", submission, permissions: { review: true } };
@@ -231,7 +238,7 @@ function makeFrontCtx(token) {
   ok(!App.DB.state.canvas.some((x) => x.id === cv2.id), "画布删除（DELETE /api/canvas/:id）成功");
   const ms = await App.DB.milestones.create({ title: "v2.0", projectId: App.DB.state.projects[0].id, startDate: "2026-08-01", endDate: "2026-09-01" });
   ok(App.DB.state.milestones.some((x) => x.id === ms.id), "里程碑创建成功");
-  const ev = await App.DB.events.create({ title: "评审会", date: "2026-08-28", projectId: App.DB.state.projects[0].id });
+  const ev = await App.DB.events.create({ title: "评审会", date: "2026-08-28", participantIds: [reg2.data.user.id] });
   ok(App.DB.state.events.some((x) => x.id === ev.id), "日历事件创建成功");
   const cl = await App.DB.clients.create({ title: "示例客户", projectId: App.DB.state.projects[0].id });
   ok(App.DB.state.clients.some((x) => x.id === cl.id), "客户创建成功");
@@ -245,7 +252,7 @@ function makeFrontCtx(token) {
   const privBefore = App3.DB.state.goals.length;
   await App3.DB.createGoal({ title: "伙伴的个人目标" });
   await App.DB.bootstrap(); // 刷新测试员视角
-  ok(!App.DB.state.goals.some((g) => g.title === "伙伴的个人目标"), "个人目标数据隔离（A 看不到 B 的）");
+  ok(App.DB.state.goals.some((g) => g.title === "伙伴的个人目标"), "管理员查看伙伴的个人目标");
 
   console.log("== Agent 引擎 ==");
   const ag = await api("GET", "/api/agent/bootstrap", null, token);
@@ -282,7 +289,7 @@ function makeFrontCtx(token) {
   ok(r3.status === 200, "规则删除成功");
 
   // 非管理员不能建规则
-  const regNoOwner = await api("POST", "/api/auth/register", { username: "viewer2", password: "pass1234" });
+  const regNoOwner = await api("POST", "/api/auth/register", { username: "13900000002", password: "pass1234" });
   const denyRule = await api("POST", "/api/agent/rules", { name: "x", cron: "* * * * *", skill: "todo_summary" }, regNoOwner.data.token);
   ok(denyRule.status === 403, "非管理员不能创建规则(403)");
 
@@ -346,7 +353,7 @@ function makeFrontCtx(token) {
     const statsAfter = await api("GET", "/api/agent/stats", null, token);
     ok(statsAfter.data.today === 0, "执行统计随日志归零");
     // 权限：非 owner 清空日志被拒
-    const reg2 = await api("POST", "/api/auth/register", { username: "member1", password: "pass1234" }, null);
+    const reg2 = await api("POST", "/api/auth/register", { username: "13900000003", password: "pass1234" }, null);
     const cl2 = await api("DELETE", "/api/agent/logs", null, reg2.data.token);
     ok(cl2.status === 403, "非管理员清空日志被拒绝（403）");
   }

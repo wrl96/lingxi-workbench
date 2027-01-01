@@ -4,6 +4,7 @@ const DB = require("./db");
 const { db, uid, now } = DB;
 const Mail = require("./mail");
 const taskSchedule = require("../js/schedule");
+const Agenda = require("../js/agenda");
 
 function check(condition, message, status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status });
@@ -24,7 +25,7 @@ function touch(item) {
 
 function notify(userId, title, desc, link = "#/tasks") {
   const user = DB.findUser(userId);
-  if (!user) return;
+  if (!user || user.disabled) return;
   DB.append("notifications", { id: uid("n_"), userId, title, desc, link, read: false, createdAt: now() });
   const cfg = db.mailConfig;
   if (cfg?.enabled && user.email) {
@@ -35,6 +36,9 @@ function notify(userId, title, desc, link = "#/tasks") {
 function people(ids) {
   check(Array.isArray(ids) && ids.every(id => DB.findUser(id)), "请选择有效人员");
   return [...new Set(ids)];
+}
+function available(ids, previous = []) {
+  check(ids.every(id => previous.includes(id) || !DB.findUser(id)?.disabled), "不能选择已停用的账号");
 }
 
 function dates(start, end) {
@@ -55,6 +59,9 @@ function updateMembers(project, owner, team, copies) {
   const roles = new Map([[owner, "owner"], ...editors.map(id => [id, "editor"])]);
   for (const id of reviewers) if (!roles.has(id)) roles.set(id, "viewer");
   const previous = db.projectMembers.filter(m => m.projectId === project.id);
+  available([owner], [project.ownerId]);
+  available(editors, previous.filter(m => m.role === "editor").map(m => m.userId));
+  available([...reviewers], previous.filter(isCopy).map(m => m.userId));
   const hadCopies = previous.some(isCopy);
   for (const task of db.tasks.filter(t => t.projectId === project.id && t.colId !== "col_done")) {
     const actors = [task.dispatcherId, task.assigneeId, ...task.collaboratorIds];
@@ -216,7 +223,7 @@ function present(user, task) {
   const reviewers = reviewerIds(task);
   // Legacy manual percentages remain in storage and past history only.
   const percent = taskSchedule(task, DB.dayStr()).percent;
-  return { ...task, percent, projectStatus: task.projectId ? DB.projectStatus(task.projectId) : null,
+  return { ...task, subtasks: Agenda.ordered(task), percent, projectStatus: task.projectId ? DB.projectStatus(task.projectId) : null,
     reviewerIds: reviewers, permissions: permissions(user, task, reviewers) };
 }
 
@@ -296,6 +303,8 @@ function saveTask(user, body, current) {
     task.dispatcherId = body.dispatcherId || current?.dispatcherId || body.assigneeId ||
       db.projects.find(p => p.id === projectId)?.ownerId;
     const actors = [task.assigneeId, task.dispatcherId, ...task.collaboratorIds];
+    available(actors, current ? [current.assigneeId, current.dispatcherId, ...current.collaboratorIds] : []);
+    available(task.ccIds, current?.ccIds);
     check(actors.every(id => ["owner", "editor"].includes(DB.projectMemberRole(id, projectId))), "派发人、责任人和协同人必须是项目执行成员");
     if (task.colId === "col_review") check(reviewerIds(task).length, "待验收任务必须保留抄送人", 409);
   } else {
@@ -306,7 +315,17 @@ function saveTask(user, body, current) {
   const subs = body.subtasks ?? task.subtasks ?? [];
   check(Array.isArray(tags) && Array.isArray(subs), "任务明细格式无效");
   task.tags = tags.map(s => String(s).slice(0, 60));
-  task.subtasks = subs.map(s => ({ id: s.id || uid("st_"), title: String(s.title || "").slice(0, 200), done: !!s.done }));
+  const ids = new Set();
+  task.subtasks = subs.map(s => {
+    check(s && typeof s.title === "string" && s.title.trim(), "请填写子任务名称");
+    const id = s.id || uid("st_");
+    check(typeof id === "string" && id.length <= 128 && !ids.has(id), "子任务编号无效或重复");
+    ids.add(id);
+    const dueDate = s.dueDate ?? "";
+    check(typeof dueDate === "string", "子任务日期无效");
+    dates("", dueDate);
+    return { id, title: s.title.trim().slice(0, 200), done: !!s.done, dueDate };
+  });
   task.milestoneId = body.milestoneId === undefined ? task.milestoneId || null : body.milestoneId || null;
   task.dependencies = body.dependencies ?? task.dependencies ?? [];
   if (!taskOnly) {
@@ -345,19 +364,32 @@ function transition(user, task, body) {
   const rights = permissions(user, task, reviewers);
   const action = body.action;
   const content = String(body.content || "").trim().slice(0, 4000);
-  const labels = { progress: "更新进展", submit: "提交验收", approve: "验收通过", reject: "退回修改", addReviewers: "补选抄送人", reopen: "重新打开任务" };
+  const labels = { progress: "更新进展", submit: "提交验收", approve: "验收通过", reject: "退回修改", addReviewers: "补选抄送人", reopen: "重新打开任务", subtask: "更新子任务" };
   check(typeof action === "string" && Object.hasOwn(labels, action), "操作无效");
   const allowed = { progress: rights.progress, submit: rights.submit, approve: rights.review || rights.directApprove,
-    reject: rights.review, addReviewers: rights.addReviewers, reopen: rights.reopen };
+    reject: rights.review, addReviewers: rights.addReviewers, reopen: rights.reopen,
+    subtask: isActive(task) && (rights.progress || rights.edit) };
   if (action === "submit" && task.projectId && isActive(task)) {
     check(reviewers.length, "请先在任务或项目中选择抄送人", 409);
   }
   check(allowed[action], "当前状态或身份不允许此操作", 403);
   checkRevision(task, body);
+  if (action === "subtask") {
+    check(Number.isInteger(body.expectedRevision) && typeof body.done === "boolean" && typeof body.subtaskId === "string", "请刷新任务后重试");
+    const sub = task.subtasks.find(s => s.id === body.subtaskId);
+    check(sub, "子任务不存在", 404);
+    if (sub.done !== body.done) {
+      sub.done = body.done;
+      touch(task);
+      record(task, user, sub.done ? "完成子任务" : "重开子任务", sub.title);
+    }
+    return task;
+  }
   // Older releases allowed submission without a copy. Only fill the missing
   // reviewers, without letting the dispatcher rewrite the submitted content.
   if (action === "addReviewers") {
     task.ccIds = people(body.ccIds);
+    available(task.ccIds);
     check(task.ccIds.length, "请选择抄送人");
     const names = task.ccIds.map(id => DB.findUser(id).displayName).join("、");
     touch(task);

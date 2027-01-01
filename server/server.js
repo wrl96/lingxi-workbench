@@ -9,6 +9,7 @@ const fs = require("fs");
 const path = require("path");
 const DB = require("./db");
 const Agent = require("./agent");
+const Calendar = require("./calendar");
 const Mail = require("./mail");
 
 const PORT = process.env.PORT || 3000;
@@ -21,7 +22,7 @@ const db = DB.db;
 const Workflow = require("./workflow");
 const { createHash } = require("node:crypto");
 const { check, notify } = Workflow;
-const directoryEntry = u => ({ id: u.id, displayName: u.displayName });
+const directoryEntry = u => ({ id: u.id, displayName: u.displayName, ...(u.disabled ? { disabled: true } : {}) });
 const taskFor = (user, id) => {
   const task = DB.editOne("tasks", id);
   check(DB.canReadTask(user, task), "任务不存在或无权访问", 403);
@@ -84,7 +85,8 @@ function readBody(req, limit = 30 * 1024 * 1024) {
 }
 
 function publicUser(u) {
-  return { id: u.id, username: u.username, displayName: u.displayName, role: u.role, email: u.email || "", createdAt: u.createdAt };
+  return { id: u.id, username: u.username, displayName: u.displayName, role: u.role, email: u.email || "",
+    createdAt: u.createdAt, disabled: !!u.disabled, revision: u.revision ?? 0 };
 }
 
 /* 认证中间件 */
@@ -94,7 +96,7 @@ function auth(req, res) {
   const payload = token ? DB.verifyToken(token) : null;
   if (!payload || !payload.uid) { fail(res, 401, "未登录或登录已过期"); return null; }
   const user = DB.findUser(payload.uid);
-  if (!user || (payload.version || 0) !== (user.sessionVersion || 0) || user.revoked?.[payload.jti]) {
+  if (!user || user.disabled || (payload.version || 0) !== (user.sessionVersion || 0) || user.revoked?.[payload.jti]) {
     fail(res, 401, "登录已失效"); return null;
   }
   req.session = payload;
@@ -122,16 +124,36 @@ function on(method, pattern, handler) {
 }
 
 /* ---------- 认证 ---------- */
+function checkPhone(value, current) {
+  check(typeof value === "string" && /^1[3-9][0-9]{9}$/.test(value), "请输入 11 位手机号码");
+  const existing = DB.findUserByName(value);
+  check(!existing || existing === current, "手机号已注册", 409);
+  return value;
+}
+function checkPassword(value) {
+  check(typeof value === "string" && value.trim() && value.length >= 8 && value.length <= 256, "密码须为 8–256 位，不能全为空格");
+}
+function invalidateAccess(user) {
+  user.sessionVersion = (user.sessionVersion || 0) + 1;
+  user.revoked = {};
+  delete user.calendarKey;
+}
+async function replacePassword(user, password) {
+  checkPassword(password);
+  const salt = DB.makeSalt();
+  user.passwordHash = await DB.hashPassword(password, salt);
+  user.salt = salt;
+  invalidateAccess(user);
+}
 async function createAccount(body) {
   const { username, password, displayName } = body || {};
-  const un = String(username || "").trim().toLowerCase();
-  check(un.length >= 2 && un.length <= 64 && typeof password === "string" && password.length >= 8 && password.length <= 256, "用户名 2–64 位，密码 8–256 位");
-  check(!DB.findUserByName(un), "用户名已存在", 409);
+  const un = checkPhone(username);
+  checkPassword(password);
   const salt = DB.makeSalt();
   const user = {
     id: DB.uid("u_"), username: un,
     passwordHash: await DB.hashPassword(password, salt), salt,
-    displayName: String(displayName || un).trim().slice(0, 24) || un.slice(0, 24),
+    displayName: String(displayName || "").trim().slice(0, 24) || "用户" + un.slice(-4),
     role: db.users.length === 0 ? "owner" : "member", // 首个注册者成为管理员
     createdAt: DB.now(),
   };
@@ -147,7 +169,7 @@ on("POST", "/api/auth/register", async (req, res, body) => {
 on("POST", "/api/auth/login", async (req, res, body) => {
   const { username, password } = body || {};
   const user = DB.findUserByName(String(username || ""));
-  if (!user || !(await DB.verifyPassword(user, String(password || ""))))
+  if (!user || user.disabled || !(await DB.verifyPassword(user, String(password || ""))))
     return fail(res, 401, "用户名或密码错误");
   ok(res, { token: DB.signToken({ uid: user.id, version: user.sessionVersion || 0 }), user: publicUser(user) });
 });
@@ -173,11 +195,8 @@ on("POST", "/api/profile/password", async (req, res, { currentPassword, newPassw
     "新密码须为 8–256 位，不能全为空格");
   check(newPassword !== currentPassword, "新密码不能和当前密码相同");
   check(await DB.verifyPassword(user, currentPassword), "当前密码不正确");
-  const salt = DB.makeSalt();
-  user.passwordHash = await DB.hashPassword(newPassword, salt);
-  user.salt = salt;
-  user.sessionVersion = (user.sessionVersion || 0) + 1;
-  user.revoked = {};
+  await replacePassword(user, newPassword);
+  Workflow.touch(user);
   ok(res, { ok: true });
 });
 
@@ -186,6 +205,7 @@ on("POST", "/api/profile", async (req, res, body, user) => {
   if (body.displayName !== undefined) user.displayName = String(body.displayName).trim().slice(0, 24) || user.displayName;
   if (body.email) check(/^[^\s<>@,;]+@[^\s<>@,;]+$/.test(body.email), "邮箱格式错误");
   if (body.email !== undefined) user.email = String(body.email).trim().slice(0, 120);
+  Workflow.touch(user);
   ok(res, publicUser(user));
 });
 
@@ -203,7 +223,11 @@ on("POST", "/api/import", async (req, res, body, user) => {
     count++;
   }
   pick(d.timeLogs).forEach((l) => { if (l && l.minutes) { db.timeLogs.push({ id: DB.uid("l_"), taskId: null, minutes: Math.round(l.minutes), date: l.date || DB.dayStr(), note: String(l.note || "").slice(0, 200), userId: user.id, createdAt: DB.now() }); count++; } });
-  pick(d.events).forEach((e) => { if (e && e.title && e.date) { db.events.push({ id: DB.uid("e_"), projectId: null, title: String(e.title).slice(0, 120), date: e.date, desc: String(e.desc || ""), userId: user.id, createdAt: DB.now() }); count++; } });
+  for (const e of pick(d.events)) {
+    if (!e?.title || !e.date) continue;
+    Calendar.save(user, { title: e.title, date: e.date, desc: e.desc });
+    count++;
+  }
   ok(res, { ok: true, count });
 });
 
@@ -475,8 +499,30 @@ function projectResource(col, uidPrefix) {
 projectResource("clients", "c_");
 projectResource("ideas", "i_");
 projectResource("milestones", "ms_");
-projectResource("events", "e_");
 projectResource("retros", "rt_");
+
+on("GET", "/api/events", (req, res, _b, user) => ok(res, DB.visibleItems(user, "events")));
+on("POST", "/api/events", (req, res, body, user) => {
+  ok(res, createOnce(user, "event", body, () => Calendar.save(user, body),
+    id => db.events.find(e => e.id === id && e.userId === user.id)));
+});
+on("PUT", "/api/events/:id", (req, res, body, user, [id]) => {
+  const event = DB.editOne("events", id);
+  check(event, "日程不存在", 404);
+  ok(res, Calendar.save(user, body, event));
+});
+on("DELETE", "/api/events/:id", (req, res, body, user, [id]) => {
+  const event = db.events.find(e => e.id === id);
+  check(event, "日程不存在", 404);
+  Calendar.remove(user, event, body);
+  ok(res, { ok: true });
+});
+on("GET", "/api/calendar/subscription", (req, res, _b, user) => ok(res, { enabled: !!user.calendarKey }));
+on("POST", "/api/calendar/subscription", (req, res, _b, user) => ok(res, Calendar.issue(user)));
+on("DELETE", "/api/calendar/subscription", (req, res, _b, user) => {
+  delete user.calendarKey;
+  ok(res, { ok: true });
+});
 
 /* 画布特殊处理：type 校验 */
 on("POST", "/api/canvas", async (req, res, body, user) => {
@@ -881,7 +927,7 @@ on("GET", "/api/reports", (req, res, _b, user) => {
   const pids = new Set(DB.visibleProjectIds(user));
   const tasks = DB.visibleTasks(user);
   const byTask = new Map(tasks.map(t => [t.id, t]));
-  const logs = db.timeLogs.filter(l => l.userId === user.id || byTask.has(l.taskId));
+  const logs = db.timeLogs.filter(l => user.globalRead || l.userId === user.id || byTask.has(l.taskId));
   const byProject = new Map();
   const byUser = new Map();
   const byDay = new Map();
@@ -971,6 +1017,39 @@ on("POST", "/api/users", async (req, res, body, user) => {
   check(user.role === "owner", "仅管理员可创建账号", 403);
   ok(res, publicUser(await createAccount(body)));
 });
+on("PUT", "/api/users/:id", async (req, res, body, user, [id]) => {
+  check(user.role === "owner", "仅超级管理员可管理账号", 403);
+  const target = DB.findUser(id);
+  check(target, "账号不存在", 404);
+  check(target.role !== "owner" && id !== user.id, "请在设置中维护本人资料和密码", 403);
+  check(Number.isInteger(body.expectedRevision), "请刷新账号列表", 409);
+  Workflow.checkRevision(target, body);
+  const keys = Object.keys(body).filter(k => k !== "expectedRevision");
+  check(keys.length && keys.every(k => ["username", "displayName", "email", "disabled", "newPassword"].includes(k)), "账号字段无效");
+  if (keys.includes("disabled") || keys.includes("newPassword")) {
+    check(keys.length === 1, "请单独变更账号状态或密码");
+    if (keys.includes("disabled")) {
+      check(typeof body.disabled === "boolean", "账号状态无效");
+      target.disabled = body.disabled;
+      if (target.disabled) invalidateAccess(target);
+    } else await replacePassword(target, body.newPassword);
+  } else {
+    if (body.username !== undefined && body.username !== target.username) {
+      target.username = checkPhone(body.username, target);
+      invalidateAccess(target);
+    }
+    if (body.displayName !== undefined) {
+      check(typeof body.displayName === "string" && body.displayName.trim() && body.displayName.trim().length <= 24, "昵称须为 1–24 位");
+      target.displayName = body.displayName.trim();
+    }
+    if (body.email !== undefined) {
+      check(typeof body.email === "string" && body.email.length <= 120 && (!body.email || /^[^\s<>@,;]+@[^\s<>@,;]+$/.test(body.email)), "邮箱格式错误");
+      target.email = body.email;
+    }
+  }
+  Workflow.touch(target);
+  ok(res, publicUser(target));
+});
 
 /* ---------- 示例数据（管理员一键填充） ---------- */
 on("POST", "/api/seed", async (req, res, _b, user) => {
@@ -1022,6 +1101,13 @@ function validateInput(value, depth = 0) {
 }
 
 async function handleApi(req, res, pathname) {
+  const feed = pathname.match(/^\/api\/calendar\/feed\/([a-zA-Z0-9_-]{43})\.ics$/);
+  if (feed && ["GET", "HEAD"].includes(req.method)) {
+    const data = Calendar.feed(feed[1]);
+    res.writeHead(200, { "Content-Type": "text/calendar; charset=utf-8", "Content-Length": Buffer.byteLength(data) });
+    res.end(req.method === "GET" ? data : undefined);
+    return;
+  }
   const route = routes.find(r => r.method === req.method && r.rx.test(pathname));
   check(route, "接口不存在", 404);
   const params = pathname.match(route.rx).slice(1);
@@ -1029,7 +1115,10 @@ async function handleApi(req, res, pathname) {
   if (anonymous) checkLoginRate(req.socket.remoteAddress);
   const user = anonymous ? null : auth(req, res);
   if (!anonymous && !user) return;
-  if (req.method === "GET") return route.handler(req, res, null, user, params);
+  if (req.method === "GET") {
+    const viewer = pathname.startsWith("/api/agent/") ? user : DB.reader(user);
+    return route.handler(req, res, null, viewer, params);
+  }
 
   let body;
   if (route.pattern === "/api/tasks/:id/comments" && /^multipart\/form-data\b/i.test(req.headers["content-type"])) {
@@ -1087,10 +1176,11 @@ const server = http.createServer(async (req, res) => {
 
 DB.initialize().then(() => server.listen(PORT, HOST, () => {
   Agent.startScheduler();
+  Calendar.startReminders();
   console.log("==============================================");
   console.log("  灵犀工作台 · 服务已启动");
   console.log(`  监听地址  →  http://${HOST}:${PORT}`);
-  console.log("  首次使用：注册第一个账号将自动成为管理员");
+  if (!db.users.length) console.log("  首个注册账号将成为超级管理员");
   console.log("  Agent 调度器：已启动");
   console.log("==============================================");
 })).catch(err => {

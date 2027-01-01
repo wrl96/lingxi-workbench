@@ -9,7 +9,8 @@ const groups = ["bootstrap", "reports", "project", "comments", "write"];
 
 async function run() {
   await start();
-  const register = username => call(null, "auth/register", { username, password: randomUUID() });
+  let nextPhone = 13900000000;
+  const register = displayName => call(null, "auth/register", { username: String(++nextPhone), displayName, password: randomUUID() });
   const owner = await register("loadowner");
   const members = await Promise.all(Array.from({ length: 8 }, (_, i) => register("member" + i)));
   const tasks = [];

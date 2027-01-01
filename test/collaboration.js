@@ -4,10 +4,12 @@ const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { start, stop, call, request, base } = require("./fixture");
 
-let owner, dispatcher, worker, partner, viewer, copy, outsider;
+let admin, owner, dispatcher, worker, partner, viewer, copy, outsider;
 before(async () => {
   await start();
-  const register = username => call(null, "auth/register", { username, password: randomUUID() });
+  let nextPhone = 13900000000;
+  const register = displayName => call(null, "auth/register", { username: String(++nextPhone), displayName, password: randomUUID() });
+  admin = await register("admin");
   owner = await register("director");
   [dispatcher, worker, partner, viewer, copy, outsider] = await Promise.all(
     ["dispatch", "worker", "partner", "viewer", "copy", "outsider"].map(register));
@@ -15,7 +17,7 @@ before(async () => {
 after(async () => stop());
 
 test("修改密码仅作用于本人，重启后旧密码和各端旧会话仍然失效", async () => {
-  const username = "password-test", currentPassword = randomUUID(), newPassword = randomUUID();
+  const username = "13800000000", currentPassword = randomUUID(), newPassword = randomUUID();
   const first = await call(null, "auth/register", { username, password: currentPassword });
   const login = (password, status) => call(null, "auth/login", { username, password }, status);
   const second = await login(currentPassword);
@@ -288,7 +290,8 @@ test("同一请求的重试不增加通知，移除成员后不能通过重试�
   const create = { requestId: randomUUID(), title: "历史记录", projectId: project.id, ccIds: [id(owner)] };
   const task = await call(dispatcher.token, "tasks", create);
   await call(dispatcher.token, "tasks/" + task.id + "/transition", { action: "submit" });
-  await del(owner, "columns/col_review", 400);
+  await del(owner, "columns/col_review", 403);
+  await del(admin, "columns/col_review", 400);
   await call(owner.token, "tasks/" + task.id + "/transition", { action: "approve" });
   await del(owner, "projects/" + project.id + "/members/" + id(dispatcher));
   await call(dispatcher.token, "tasks", create, 403);

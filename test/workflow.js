@@ -14,7 +14,8 @@ async function test() {
   await fs.writeFile(legacyPath, JSON.stringify(legacy));
   await start();
   const { token: owner } = await call(null, "auth/login", { username: "first", password });
-  const register = username => call(null, "auth/register", { username, password });
+  let nextPhone = 13900000000;
+  const register = displayName => call(null, "auth/register", { username: String(++nextPhone), displayName, password });
   const [assigner, worker, partner, cc, outside, stranger] = await Promise.all(
     ["assigner", "worker", "partner", "cc", "outside", "stranger"].map(register));
   const project = await call(owner, "projects", { name: "项目", startDate: "2020-01-01", endDate: "2020-01-31",
@@ -92,7 +93,7 @@ async function test() {
   assert(inbox.notifications.some(n => n.title === "新任务分配" && n.link === "#/" + url));
   assert.equal((await current(outside.token)).confirmedBy, outside.user.id);
   await call(worker.token, transition, { action: "progress", content: "已完成后不能修改" }, 403);
-  const another = await call(null, "auth/login", { username: "worker", password });
+  const another = await call(null, "auth/login", { username: worker.user.username, password });
   await call(worker.token, "auth/logout", {});
   await call(another.token, "me");
   await call(worker.token, "me", null, 401);

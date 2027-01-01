@@ -1,0 +1,100 @@
+"use strict";
+const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
+const { start, stop, base, call } = require("./fixture");
+const Agenda = require("../js/agenda");
+
+async function test() {
+  await start();
+  const register = username => call(null, "auth/register", { username, password: randomUUID() });
+  const admin = await register("18920000001");
+  const host = await register("18920000002");
+  const guest = await register("18920000003");
+  const other = await register("18920000004");
+  const get = (u, path) => call(u.token, path);
+  const post = (u, path, data, status) => call(u.token, path, data, status);
+  const put = (u, path, data, status) => call(u.token, path, data, status, "PUT");
+  const del = (u, path, status) => call(u.token, path, null, status, "DELETE");
+  const subscription = "calendar/subscription";
+  const issue = async u => (await post(u, subscription, {})).path;
+  async function read(path, status = 200) {
+    const res = await fetch(base + path);
+    assert.equal(res.status, status);
+    if (status !== 200) return;
+    assert.match(res.headers.get("content-type"), /^text\/calendar/);
+    const value = await res.text();
+    assert(value.startsWith("BEGIN:VCALENDAR\r\n") && value.endsWith("END:VCALENDAR\r\n"));
+    assert(value.split("\r\n").every(line => Buffer.byteLength(line) <= 75));
+    return value.replaceAll("\r\n ", "");
+  }
+
+  const event = { title: "方案；会议," + "部门".repeat(20) + "\nEND:VEVENT", desc: "内部备注", date: "2028-02-29",
+    participantIds: [guest.user.id, host.user.id, guest.user.id], requestId: randomUUID() };
+  const personal = await post(host, "events", { title: "私人提醒", date: "2028-01-01" });
+  await post(host, "events", { ...event, projectId: "foo" }, 400);
+  await post(host, "events", { ...event, date: "2027-02-29" }, 400);
+  await post(host, "events", { ...event, participantIds: ["fake"] }, 400);
+  const shared = await post(host, "events", event);
+  assert.deepEqual(shared.participantIds, [guest.user.id]);
+  assert.equal((await post(host, "events", event)).id, shared.id);
+  assert.equal((await get(guest, "notifications")).length, 1);
+  assert.equal((await get(guest, "events")).length, 1);
+  assert.equal((await get(other, "events")).length, 0);
+  assert.equal((await get(admin, "events")).length, 2);
+  const path = "events/" + shared.id;
+  for (const u of [guest, other, admin]) await put(u, path, { title: "篡改" }, 403);
+  await del(guest, path, 403);
+  await del(other, path, 403);
+  const project = await post(host, "projects", { name: "试运行", memberIds: [guest.user.id] });
+  const task = { projectId: project.id, title: "复核", dueDate: "2028-03-01", desc: "内部要求" };
+  await post(host, "tasks", { ...task, subtasks: [{ title: "子项甲", dueDate: "2028-02-29" }, { title: "子项乙" }] });
+  await post(host, "tasks", { ...task, title: "检查", dueDate: "2028-01-02" });
+  const data = await get(guest, "bootstrap");
+  assert.deepEqual(Agenda.entries(data).map(a => a.date), ["2028-01-02", "2028-02-29", "2028-02-29", "2028-03-01"]);
+  const link = await issue(guest);
+  const text = await read(link);
+  assert.equal((text.match(/BEGIN:VEVENT/g) || []).length, 4);
+  assert.equal((text.match(/\r\nEND:VEVENT/g) || []).length, 4);
+  assert(text.includes("SUMMARY:试运行 - 检查\r\n"));
+  assert(text.includes("SUMMARY:试运行 - 复核 - 子项甲\r\n"));
+  assert(text.includes("DTSTART;VALUE=DATE:20280301\r\nSUMMARY:试运行 - 复核 - 子项乙"));
+  assert(text.includes("\\,") && text.includes("\\nEND:VEVENT"));
+  assert(!/内部备注|内部要求|私人提醒|189200|SUMMARY:试运行 - 复核\r\n/.test(text));
+  assert((await read(await issue(admin))).includes("私人提醒"));
+  assert(!(await read(await issue(other))).includes("BEGIN:VEVENT"));
+  assert.deepEqual(await get(guest, subscription), { enabled: true });
+  assert(!JSON.stringify(await get(admin, "users")).includes("calendarKey"));
+  await stop();
+  const DB = require("../server/db");
+  const Calendar = require("../server/calendar");
+  await DB.initialize();
+  try {
+    const reminders = () => DB.db.notifications.filter(n => n.title === "今日日程").map(n => n.userId).sort();
+    await Calendar.remind(new Date("2028-02-29T08:59:00+08:00"));
+    assert.deepEqual(reminders(), []);
+    const at = new Date("2028-02-29T09:00:00+08:00");
+    await Promise.all([Calendar.remind(at), Calendar.remind(at)]);
+    assert.deepEqual(reminders(), [host.user.id, guest.user.id].sort());
+  } finally { await DB.close(); }
+  await start();
+  assert.equal((await get(guest, "notifications")).filter(n => n.title === "今日日程").length, 1);
+  await read(link);
+  await put(host, path, { participantIds: [], expectedRevision: shared.revision });
+  await put(host, path, { title: "旧页面", expectedRevision: shared.revision }, 409);
+  assert(!(await read(link)).includes("方案"));
+  await put(host, "projects/" + project.id, { memberIds: [] });
+  assert(!(await read(link)).includes("BEGIN:VEVENT"));
+  await del(host, path);
+  await del(admin, "events/" + personal.id);
+  const rotated = await issue(guest);
+  await read(link, 404);
+  await read(rotated);
+  await del(guest, subscription);
+  await read(rotated, 404);
+  const last = await issue(guest);
+  await put(admin, "users/" + guest.user.id, { disabled: true, expectedRevision: 0 });
+  await read(last, 404);
+  await call(guest.token, subscription, null, 401);
+  console.log("日程权限、提醒去重、跨月排序、订阅格式、权限同步与撤销验证通过");
+}
+test().catch(e => { console.error(e); process.exitCode = 1; }).finally(() => stop());

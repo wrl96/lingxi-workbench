@@ -51,7 +51,9 @@ async function checkFiles(...comments) {
 async function test() {
   assert(/^lingxi_test_[0-9a-f]{32}$/.test(config.database) && ["localhost", "127.0.0.1"].includes(config.host));
   await start();
-  const register = username => call(null, "auth/register", { username, password: randomUUID() });
+  let nextPhone = 13900000000;
+  const register = displayName => call(null, "auth/register", { username: String(++nextPhone), displayName, password: randomUUID() });
+  await register("admin");
   const [owner, worker, copy, stranger] = await Promise.all(["owner", "worker", "copy", "stranger"].map(register));
   const project = await call(owner.token, "projects", { name: "交付", memberIds: [worker.user.id] });
   const task = await call(owner.token, "tasks", { projectId: project.id, title: "核对样品",

@@ -258,7 +258,7 @@ const DB = (() => {
     create: async (b) => { const d = await API.post(createPath || "/api/" + col, b); state[col].push(d); return d; },
     update: async (id, b) => { const d = await API.put(`/api/${col}/${id}`, b); upsert(col, d); return d; },
     remove: async (id) => {
-      await API.del(`/api/${col}/${id}`);
+      await API.del(`/api/${col}/${id}`, col === "events" ? { expectedRevision: revision(col, id) } : undefined);
       remove(col, id);
       if (col === "milestones") await bootstrap();
     },

@@ -44,7 +44,7 @@ const WorkflowUI = (() => {
     if (task.colId === "col_review") return task.permissions.review ? "待我验收" : "待验收";
     return returnNote(task) ? "需修改" : "执行中";
   }
-  const groupNames = { memberIds: "团队成员", collaboratorIds: "协同人", ccIds: "抄送人" };
+  const groupNames = { memberIds: "团队成员", collaboratorIds: "协同人", ccIds: "抄送人", participantIds: "提醒人员" };
   const byDeadline = (a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || a.createdAt - b.createdAt;
   const memberIds = (projectId, role) => state().members.filter(m => m.projectId === projectId &&
     (role === "cc" ? m.isCc : m.role === role)).map(m => m.userId);
@@ -55,7 +55,7 @@ const WorkflowUI = (() => {
     if (!tasks.length || tasks.some(t => t.projectId && t.permissions?.assign === false)) return [];
     const { members, user, allUsers } = state();
     const projects = new Set(tasks.map(t => t.projectId));
-    let people = allUsers;
+    let people = allUsers.filter(u => !u.disabled || tasks.every(t => t.assigneeId === u.id));
     for (const projectId of projects) {
       const allowed = projectId
         ? members.filter(m => m.projectId === projectId && m.role !== "viewer").map(m => m.userId)
@@ -66,6 +66,7 @@ const WorkflowUI = (() => {
   }
 
   function choose(name, users, selected = []) {
+    users = users.filter(u => !u.disabled || selected.includes(u.id));
     return `<div class="people-list" role="group" aria-label="${groupNames[name]}">${users.map(u =>
       `<label><input type="checkbox" name="${name}" value="${esc(u.id)}" ${selected.includes(u.id) ? "checked" : ""}>${esc(u.displayName)}${u.id === state().user.id ? "（我）" : ""}</label>`
     ).join("")}<span class="people-empty">暂无其他可选人员</span></div>`;
@@ -74,7 +75,7 @@ const WorkflowUI = (() => {
     return Array.from(root.querySelectorAll(`input[name="${name}"]:checked`), el => el.value);
   }
   function personSelect(name, users, id) {
-    return App.UI.selectHtml(name, options(users), id, name === "ownerId" ? "项目负责人" : "责任人");
+    return App.UI.selectHtml(name, options(users.filter(u => !u.disabled || u.id === id)), id, name === "ownerId" ? "项目负责人" : "责任人");
   }
 
   function configureTask(root, task) {
@@ -94,7 +95,7 @@ const WorkflowUI = (() => {
       const team = state().members.filter(m => m.projectId === id && m.role !== "viewer").map(m => m.user).filter(Boolean);
       const defaultAssignee = team.some(u => u.id === state().user.id) ? state().user.id : state().projects.find(p => p.id === id)?.ownerId;
       const copies = memberIds(id, "cc");
-      const dispatchers = [{ value: "", label: "同任务责任人" }, ...options(team)];
+      const dispatchers = [{ value: "", label: "同任务责任人" }, ...options(team.filter(u => !u.disabled || task?.dispatcherId === u.id))];
       people.innerHTML = `
         <div class="form-grid">
           <div class="field"><label>责任人</label>${personSelect("assigneeId", team, task?.assigneeId || defaultAssignee)}</div>
@@ -180,7 +181,21 @@ const WorkflowUI = (() => {
     </div>`;
   }
 
-  function taskDetails(task) {
+  function subtaskRows(task) {
+    const canCheck = App.isActiveTask(task) && (task.permissions.edit || task.permissions.progress);
+    return Agenda.ordered(task).map(s => {
+      const label = s.done ? "重开子任务" : "完成子任务";
+      const date = s.dueDate || task.dueDate;
+      return `<div class="subtask-row">
+        ${canCheck && s.id ? `<button class="check ${s.done ? "on" : ""}" aria-label="${label} ${esc(s.title)}" aria-pressed="${!!s.done}" data-action="subtask" data-sub-id="${esc(s.id)}">${App.ICONS.check}</button>`
+          : `<span class="muted small">${s.done ? "已完成" : "未完成"}</span>`}
+        <span class="st-title ${s.done ? "done" : ""}">${esc(s.title)}</span>
+        <time class="muted small" title="${s.dueDate ? "预计完成日期" : "任务截止日期"}">${esc(date || "未排期")}</time>
+      </div>`;
+    }).join("");
+  }
+
+  function taskDetails(task, draft = "") {
     const rights = task.permissions;
     const project = state().projects.find(p => p.id === task.projectId);
     const copies = task.reviewerIds;
@@ -191,17 +206,17 @@ const WorkflowUI = (() => {
     const prompt = rights.review ? "填写验收意见，退回时请说明原因" : rights.directApprove ? "填写验收意见、进展或评论" : rights.progress ? "填写进展、交付说明或评论" : "填写评论";
     const body = `<section class="task-detail">
       <div class="flex gap-8 flex-wrap"><span class="tag tag-accent">${status(task)}</span>
-      <span>${esc(project?.name || "抄送我的任务")}</span>
+      <span>${esc(project?.name || (task.projectId ? "抄送我的任务" : "个人任务"))}</span>
       <span class="task-period">${esc(task.startDate || "未定")} 至 ${esc(task.dueDate || "未定")}</span></div>
       ${timeMeter(task)}
       ${reviewSummary(task)}
       <dl><dt>派发人</dt><dd>${names([task.dispatcherId])}</dd><dt>责任人</dt><dd>${names([task.assigneeId])}</dd>
       <dt>协同人</dt><dd>${names(task.collaboratorIds) || "无"}</dd><dt>抄送人</dt><dd>${names(copies) || "无"}</dd></dl>
-      ${!copies.length && task.colId !== "col_done" && rights.comment ? `<div class="review-summary">${rights.addReviewers ? "请补选抄送人继续验收" :
+      ${task.projectId && !copies.length && task.colId !== "col_done" && rights.comment ? `<div class="review-summary">${rights.addReviewers ? "请补选抄送人继续验收" :
         rights.edit ? "请编辑任务，补选抄送人后再提交验收" : "请联系派发人或项目负责人补选抄送人"}
         ${rights.addReviewers ? choose("ccIds", state().allUsers) : ""}</div>` : ""}
       <h3>工作要求</h3><p>${esc(task.desc || "暂无工作要求")}</p>
-      ${task.subtasks.length ? `<h3>子任务</h3>${task.subtasks.map(s => `<p>${s.done ? "已完成" : "未完成"} · ${esc(s.title)}</p>`).join("")}` : ""}
+      ${task.subtasks.length ? `<h3>子任务</h3>${subtaskRows(task)}` : ""}
       <h3>${task.colId === "col_done" ? "最后填报" : "最新进展"}</h3><p>${esc(task.progress || "暂无进展")}</p>
       ${rights.comment ? `<textarea class="textarea" rows="2" data-message maxlength="4000" aria-label="任务反馈" placeholder="${prompt}"></textarea>
         <input type="file" data-attachment multiple hidden>
@@ -227,6 +242,7 @@ const WorkflowUI = (() => {
       ${!rights.review && !rights.directApprove && !rights.addReviewers && !rights.submit ? actionButton("close", "关闭") : ""}`;
     const modal = App.UI.modal({ title: task.title, body, footer, width: "wide", focusBody: true });
     const message = modal.body.querySelector("[data-message]");
+    if (message) message.value = draft;
     const picker = modal.body.querySelector("[data-attachment]");
     let commentRequest = App.uid();
     let files = [];
@@ -256,16 +272,16 @@ const WorkflowUI = (() => {
       if (error) return App.UI.toast(error.message, "error");
       selectFiles(next);
     });
-    const reopen = () => {
+    const reopen = (draft = "") => {
       const updated = state().tasks.find(t => t.id === task.id);
-      if (updated) taskDetails(updated);
+      if (updated) taskDetails(updated, draft);
     };
-    async function refreshDetails() {
+    async function refreshDetails(draft = "") {
       await App.DB.bootstrap();
       const stillOpen = modal.el.isConnected;
       if (stillOpen) modal.close();
       App.render();
-      if (stillOpen) reopen();
+      if (stillOpen) reopen(draft);
     }
     modal.el.addEventListener("click", async event => {
       const button = event.target.closest("[data-action],[data-delete-comment],[data-download-comment]");
@@ -296,6 +312,11 @@ const WorkflowUI = (() => {
       }
       const content = message?.value.trim();
       const payload = { action, content: action === "reopen" ? "" : content, expectedRevision: task.revision ?? 0 };
+      if (action === "subtask") {
+        payload.subtaskId = button.dataset.subId;
+        payload.done = button.getAttribute("aria-pressed") !== "true";
+        delete payload.content;
+      }
       if (action === "addReviewers") {
         payload.ccIds = selected(modal.body, "ccIds");
         if (!payload.ccIds.length) return App.UI.toast("请选择抄送人", "error");
@@ -318,7 +339,7 @@ const WorkflowUI = (() => {
           App.UI.toast("评论已发布");
         } else await App.API.post(`/api/tasks/${task.id}/transition`, payload);
         try {
-          await refreshDetails();
+          await refreshDetails(action === "subtask" ? message?.value : "");
         } catch {
           if (modal.el.isConnected) modal.close();
           App.UI.toast("已保存，列表刷新失败，请重新加载页面", "error");
