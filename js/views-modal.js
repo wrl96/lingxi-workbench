@@ -8,7 +8,7 @@ function openTaskModal(task, opts = {}) {
   const S = App.DB.state;
   const isNew = !task;
   const d = opts.defaults || {};
-  if (task?.projectId && !opts.edit) return WorkflowUI.taskDetails(task);
+  if (task && !opts.edit && (task.projectId || task.dispatcherId !== App.DB.state.user.id)) return WorkflowUI.taskDetails(task);
 
   const colOptions = S.columns.map((c) => ({ value: c.id, label: c.name }));
   const projOptions = [{ value: "", label: "无项目" }].concat(S.projects.filter(p => p.permissions.createTask || task?.projectId === p.id).map((p) => ({ value: p.id, label: p.name })));

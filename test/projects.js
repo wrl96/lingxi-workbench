@@ -7,7 +7,9 @@ const { start, stop, call, request, base } = require("./fixture");
 
 async function test() {
   await start();
-  const register = username => call(null, "auth/register", { username, password: randomUUID() });
+  let nextPhone = 13900000000;
+  const register = displayName => call(null, "auth/register", { username: String(++nextPhone), displayName, password: randomUUID() });
+  await register("admin");
   const [owner, copy, dual, member, taskCopy, other] = await Promise.all(
     ["owner", "copy", "dual", "member", "taskCopy", "other"].map(register));
   const id = person => person.user.id;

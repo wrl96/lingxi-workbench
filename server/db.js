@@ -138,8 +138,13 @@ const isProjectCopy = m => m?.role === "viewer" || m?.isCc === true;
 const projectMemberRole = (userId, projectId) => projectMember(userId, projectId)?.role ?? null;
 const projectStatus = id => db.projects.find(p => p.id === id)?.status || "active";
 const projectOpen = id => !id || projectStatus(id) === "active";
+// Only explicit read requests use the wider scope. Mutations and Agent jobs
+// always receive the original account and its normal project memberships.
+function reader(user) {
+  return user.role === "owner" ? { ...user, globalRead: true } : user;
+}
 function canReadProject(user, projectId) {
-  return Boolean(projectId && projectMemberRole(user.id, projectId));
+  return Boolean(projectId && (user.globalRead || projectMemberRole(user.id, projectId)));
 }
 function canWriteProject(user, projectId) {
   const member = projectMember(user.id, projectId);
@@ -153,21 +158,25 @@ function canEditItem(user, item) {
   return item.projectId ? canWriteProject(user, item.projectId) : item.userId === user.id;
 }
 function canReadItem(user, item) {
-  return item.projectId ? canReadProject(user, item.projectId) : item.userId === user.id;
+  return user.globalRead || (item.projectId ? canReadProject(user, item.projectId) : item.userId === user.id);
 }
 function visibleProjectIds(user) {
+  if (user.globalRead) return db.projects.map(p => p.id);
   return db.projectMembers.filter(m => m.userId === user.id).map(m => m.projectId);
 }
 function canReadTask(user, task) {
   if (!task) return false;
+  if (user.globalRead) return true;
   if (!task.projectId) return task.dispatcherId === user.id;
   return canReadProject(user, task.projectId) || task.ccIds.includes(user.id);
 }
 function visibleTasks(user) {
+  if (user.globalRead) return db.tasks;
   const projects = new Set(visibleProjectIds(user));
   return db.tasks.filter(t => t.projectId ? projects.has(t.projectId) || t.ccIds.includes(user.id) : t.dispatcherId === user.id);
 }
 function visibleItems(user, collection) {
+  if (user.globalRead) return db[collection];
   if (collection === "comments") {
     const ids = new Set(visibleTasks(user).map(t => t.id));
     return db.comments.filter(c => ids.has(c.taskId));
@@ -177,7 +186,7 @@ function visibleItems(user, collection) {
 }
 
 module.exports = {
-  ...storage, initialize, uid, now, dayStr, hashPassword, verifyPassword, makeSalt, signToken, verifyToken,
+  ...storage, initialize, reader, uid, now, dayStr, hashPassword, verifyPassword, makeSalt, signToken, verifyToken,
   findUser, findUserByName, projectMember, projectMemberRole, projectStatus, projectOpen, isProjectCopy, canReadProject, canWriteProject, isProjectAdmin,
   canReadItem, canEditItem, canReadTask, visibleProjectIds, visibleTasks, visibleItems,
 };

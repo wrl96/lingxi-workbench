@@ -37,18 +37,18 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await wait(300);
   }
   console.log("== 认证 ==");
-  const regA = await api("POST", "/api/auth/register", { username: "alice", password: "pass1234", displayName: "小灵" });
+  const regA = await api("POST", "/api/auth/register", { username: "13900000000", password: "pass1234", displayName: "小灵" });
   ok(regA.status === 200 && regA.data.user.role === "owner", "首个注册用户成为管理员(owner)");
   const tokA = regA.data.token;
 
-  const regB = await api("POST", "/api/auth/register", { username: "bob", password: "pass1234", displayName: "阿布" });
+  const regB = await api("POST", "/api/auth/register", { username: "13900000001", password: "pass1234", displayName: "阿布" });
   ok(regB.status === 200 && regB.data.user.role === "member", "第二个注册用户为 member");
   const tokB = regB.data.token;
 
-  const bad = await api("POST", "/api/auth/login", { username: "alice", password: "wrong" });
+  const bad = await api("POST", "/api/auth/login", { username: "13900000000", password: "wrong" });
   ok(bad.status === 401, "错误密码被拒绝");
 
-  const dup = await api("POST", "/api/auth/register", { username: "alice", password: "different123" });
+  const dup = await api("POST", "/api/auth/register", { username: "13900000000", password: "different123" });
   ok(dup.status === 409, "重复用户名被拒绝");
 
   console.log("== 项目与成员 ==");
@@ -71,7 +71,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const t2 = await api("POST", "/api/tasks", { title: "B 的私有任务" }, tokB);
   ok(t2.status === 200, "B 可以创建个人任务");
 
-  const regC = await api("POST", "/api/auth/register", { username: "carol", password: "pass1234", displayName: "小卡" });
+  const regC = await api("POST", "/api/auth/register", { username: "13900000002", password: "pass1234", displayName: "小卡" });
   const tokC = regC.data.token;
   await api("POST", `/api/projects/${pid}/members`, { userId: regC.data.user.id, role: "viewer" }, tokA);
   const created = await api("POST", "/api/tasks", { title: "项目抄送人派发任务", projectId: pid }, tokC);
@@ -112,7 +112,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const bGoals = await api("GET", "/api/goals", null, tokB);
   await api("POST", "/api/goals", { title: "B 的个人目标" }, tokB);
   const aGoals = await api("GET", "/api/goals", null, tokA);
-  ok(!aGoals.data.some((g) => g.title === "B 的个人目标"), "A 看不到 B 的个人目标");
+  ok(aGoals.data.some((g) => g.title === "B 的个人目标"), "管理员能查看成员目标");
+  const cGoals = await api("GET", "/api/goals", null, tokC);
+  ok(!cGoals.data.some(g => g.title === "B 的个人目标"), "其他普通成员看不到成员目标");
 
   console.log("== 项目删除级联 ==");
   const del = await api("DELETE", `/api/projects/${pid}`, null, tokA);

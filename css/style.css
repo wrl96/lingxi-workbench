@@ -1216,6 +1216,16 @@ h1, h2, h3, h4 { font-weight: 600; line-height: 1.35; }
 .owner-group summary strong { font-size: 16px; overflow-wrap: anywhere; }
 .owner-group summary span { white-space: nowrap; font-size: 13px; color: var(--text-2); }
 .owner-group summary::after { content: ""; flex: 1; border-bottom: 1px solid var(--border-strong); }
+.account-index [data-search] { width: min(300px, 100%); }
+.account-row { display: grid; grid-template-columns: minmax(120px,1fr) minmax(136px,1fr) auto auto; gap: 16px; align-items: center; padding: 16px 20px; font-size: 14px; overflow-wrap: anywhere; }
+.account-row + .account-row { border-top: 1px solid var(--border); }
+.account-row .li-sub { margin-top: 4px; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; min-width: 214px; }
+@media (max-width: 920px) {
+  .account-row { grid-template-columns: minmax(0,1fr) auto; gap: 10px; padding: 14px; }
+  .account-row > .tag { grid-column: 2; grid-row: 1; }
+  .account-row > div:nth-child(2), .account-actions { grid-column: 1 / -1; min-width: 0; justify-content: flex-start; }
+}
 .project-summary { line-height: 1.6; overflow-wrap: anywhere; }
 .project-summary h2 { margin: 12px 0 6px; font-size: 22px; }
 .project-summary p, .project-summary span:not(.tag) { font-size: 13px; color: var(--text-2); margin: 4px 0; }

@@ -8,11 +8,13 @@
 
 function resourceProjects(item) {
   return App.DB.state.projects
-    .filter(p => p.status === "active" || p.id === item?.projectId)
+    .filter(p => p.permissions.createTask || p.id === item?.projectId)
     .map(p => ({ value: p.id, label: p.name }));
 }
 function resourceLocked(item) {
-  return !!item?.projectId && !App.DB.state.projects.some(p => p.id === item.projectId && p.status === "active");
+  if (item?.projectId) return !App.DB.state.projects.some(p => p.id === item.projectId && p.permissions.createTask);
+  const author = item?.userId || item?.uploadedBy;
+  return !!author && author !== App.DB.state.user.id;
 }
 function resourceActions(item) {
   if (resourceLocked(item)) return `<button class="row-btn" data-edit aria-label="查看">${App.ICONS.search}</button>`;

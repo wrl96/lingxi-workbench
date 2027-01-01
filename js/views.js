@@ -281,7 +281,7 @@ function taskRowHtml(t, showDue = false) {
   const mins = App.Stats.taskTime(t);
   return `
     <div class="list-item" role="button" tabindex="0" data-task="${t.id}">
-      ${t.projectId ? `<span class="tag ${done ? "tag-teal" : t.colId === "col_review" ? "tag-accent" : "tag-gray"}">${WorkflowUI.status(t)}</span>` : `<span class="check ${done ? "on" : ""}" data-check>${App.ICONS.check}</span>`}
+      ${t.projectId || t.dispatcherId !== S.user.id ? `<span class="tag ${done ? "tag-teal" : t.colId === "col_review" ? "tag-accent" : "tag-gray"}">${WorkflowUI.status(t)}</span>` : `<span class="check ${done ? "on" : ""}" data-check>${App.ICONS.check}</span>`}
       <div class="flex-1" style="min-width:0">
         <div class="li-title ellipsis" style="${done ? "text-decoration:line-through;color:var(--text-3)" : ""}">${App.escapeHtml(t.title)}</div>
         <div class="li-sub flex gap-8 flex-wrap" style="margin-top:2px">
@@ -473,7 +473,7 @@ const tasksView = {
           ${t.projectId && t.colId !== "col_done" ? `<div class="li-sub">${WorkflowUI.timeLabel(t)}</div>` : ""}
         </td>
         <td><select data-f="priority" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px">${["high", "mid", "low"].map((p) => `<option value="${p}" ${t.priority === p ? "selected" : ""}>${priName[p]}</option>`).join("")}</select></td>
-        <td>${t.projectId ? WorkflowUI.status(t) : App.UI.selectHtml("status", S.columns.map(c => ({ value: c.id, label: c.name })), t.colId).replace("<select", `<select data-f="colId" data-id="${t.id}"`)}</td>
+        <td>${t.projectId || t.dispatcherId !== S.user.id ? WorkflowUI.status(t) : App.UI.selectHtml("status", S.columns.map(c => ({ value: c.id, label: c.name })), t.colId).replace("<select", `<select data-f="colId" data-id="${t.id}"`)}</td>
         <td><select data-f="assigneeId" ${t.permissions.assign ? "" : "disabled"} data-id="${t.id}" class="select" style="padding:4px 24px 4px 8px;font-size:12px;max-width:110px">${userSel(t)}</select></td>
         <td><input type="date" data-f="dueDate" ${t.permissions.edit ? "" : "disabled"} data-id="${t.id}" value="${escapeHtml(t.dueDate || "")}" style="border:none;background:transparent;font-size:12px;color:var(--text);width:110px"></td>
         <td>${t.milestoneId ? `<span class="tag tag-teal">${escapeHtml(msName(t.milestoneId))}</span>` : `<span class="muted small">—</span>`}</td>
@@ -807,7 +807,7 @@ const timetrackView = {
                 ${l.note ? `<div class="li-sub">${App.escapeHtml(l.note)}</div>` : ""}
               </div>
               <span class="small muted">${App.fmtDate(l.date)}</span>
-              ${App.isProjectOpen(S.tasks.find(t => t.id === l.taskId)) ? `<button class="row-btn danger" data-dellog="${l.id}">${App.ICONS.trash}</button>` : ""}
+              ${l.userId === S.user.id && App.isProjectOpen(S.tasks.find(t => t.id === l.taskId)) ? `<button class="row-btn danger" data-dellog="${l.id}">${App.ICONS.trash}</button>` : ""}
             </div>`).join("")}</div>` : v.empty("timer", "暂无时间记录", "点击开始专注，或手动记录一笔时间。")}
         </div>
       </div>
@@ -865,10 +865,10 @@ const goalsView = {
             <div class="goal-title ellipsis">${App.escapeHtml(g.title)}</div>
             <div class="goal-meta">${g.dueDate ? "截止 " + App.fmtDate(g.dueDate) : "无截止日期"} · ${(g.krs || []).length} 个关键结果</div>
           </div>
-          <div class="row-actions">
+          ${g.userId !== S.user.id ? `<span class="small muted">${WorkflowUI.names([g.userId])}</span>` : `<div class="row-actions">
             <button class="row-btn" data-edit>${App.ICONS.edit}</button>
-            <button class="row-btn danger" aria-label="删除项目" data-del>${App.ICONS.trash}</button>
-          </div>
+            <button class="row-btn danger" data-del>${App.ICONS.trash}</button>
+          </div>`}
         </div>
         <div class="small muted" style="margin-bottom:14px">${App.escapeHtml(g.desc || "暂无描述")}</div>
         <div class="goal-progress-row">
@@ -903,6 +903,11 @@ const goalsView = {
     el.querySelectorAll("[data-act=new]").forEach((b) => b.addEventListener("click", () => openGoalModal(null)));
     el.querySelectorAll("[data-goal]").forEach((card) => {
       const g = App.DB.state.goals.find((x) => x.id === card.dataset.goal);
+      if (g.userId !== App.DB.state.user.id) {
+        card.onclick = () => showReadOnlyResource(g.title, `<p>${escapeHtml(g.desc)}</p>${(g.krs || []).map(k =>
+          `<p>${escapeHtml(k.title)} · ${escapeHtml(String(k.value))}%</p>`).join("")}`);
+        return;
+      }
       card.querySelector("[data-edit]").addEventListener("click", (e) => { e.stopPropagation(); openGoalModal(g); });
       card.querySelector("[data-del]").addEventListener("click", async (e) => {
         e.stopPropagation();
@@ -938,10 +943,10 @@ const notesView = {
         <div class="note-foot">
           <span class="tag tag-primary">${App.escapeHtml(n.category || "随笔")}</span>
           <span class="right">${App.fmtDate(App.dateStr(new Date(n.updatedAt || n.createdAt)))}</span>
-          <div class="row-actions">
+          ${n.userId !== S.user.id ? `<span class="small muted">${WorkflowUI.names([n.userId])}</span>` : `<div class="row-actions">
             <button class="row-btn" data-edit>${App.ICONS.edit}</button>
-            <button class="row-btn danger" aria-label="删除项目" data-del>${App.ICONS.trash}</button>
-          </div>
+            <button class="row-btn danger" data-del>${App.ICONS.trash}</button>
+          </div>`}
         </div>
       </div>`;
 
@@ -971,6 +976,10 @@ const notesView = {
     }));
     el.querySelectorAll("[data-note]").forEach((card) => {
       const n = App.DB.state.notes.find((x) => x.id === card.dataset.note);
+      if (n.userId !== App.DB.state.user.id) {
+        card.onclick = () => App.Router.go("note", n.id);
+        return;
+      }
       card.querySelector("[data-edit]").addEventListener("click", (e) => { e.stopPropagation(); openNoteModal(n); });
       card.querySelector("[data-del]").addEventListener("click", async (e) => {
         e.stopPropagation();
@@ -1001,7 +1010,7 @@ const noteView = {
         <button class="btn btn-sm" data-back>${App.ICONS.chevronLeft}返回知识库</button>
         <span class="tag tag-primary">${App.escapeHtml(n.category || "随笔")}</span>
         ${n.pinned ? `<span class="tag tag-warning">${App.ICONS.pin}已置顶</span>` : ""}
-        <div class="right flex gap-8">
+        <div class="right flex gap-8" ${n.userId !== S.user.id ? "hidden" : ""}>
           <button class="btn btn-sm" data-pin>${App.ICONS.pin}${n.pinned ? "取消置顶" : "置顶"}</button>
           <button class="btn btn-sm" data-edit>${App.ICONS.edit}编辑</button>
           <button class="btn btn-sm btn-danger" data-del>${App.ICONS.trash}删除</button>
@@ -1017,6 +1026,7 @@ const noteView = {
   bind(el, id) {
     const n = App.DB.state.notes.find((x) => x.id === id);
     el.querySelector("[data-back]").addEventListener("click", () => App.Router.go("notes"));
+    if (!n || n.userId !== App.DB.state.user.id) return;
     el.querySelector("[data-edit]").addEventListener("click", () => openNoteModal(n));
     el.querySelector("[data-pin]").addEventListener("click", async () => {
       try { await App.DB.updateNote(n.id, { pinned: !n.pinned }); App.UI.toast(n.pinned ? "已置顶" : "已取消置顶"); } catch (e) { App.UI.toast(e.message, "error"); }
@@ -1286,10 +1296,10 @@ const settingsView = {
       const dump = { version: 2, exportedAt: new Date().toISOString(), data: {
         goals: S.goals.filter((g) => g.userId === S.user.id),
         notes: S.notes.filter((n) => n.userId === S.user.id),
-        clients: S.clients.filter((c) => c.userId === S.user.id || !c.projectId),
-        tasks: S.tasks.filter((t) => !t.projectId),
-        timeLogs: S.timeLogs.filter((l) => !l.taskId),
-        events: S.events.filter((e) => !e.projectId),
+        clients: S.clients.filter((c) => c.userId === S.user.id && !c.projectId),
+        tasks: S.tasks.filter((t) => !t.projectId && t.dispatcherId === S.user.id),
+        timeLogs: S.timeLogs.filter((l) => !l.taskId && l.userId === S.user.id),
+        events: S.events.filter((e) => !e.projectId && e.userId === S.user.id),
       } };
       const blob = new Blob([JSON.stringify(dump, null, 2)], { type: "application/json" });
       const a = document.createElement("a");

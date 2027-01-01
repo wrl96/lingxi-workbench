@@ -40,12 +40,11 @@
           <button type="button" class="filter-chip" data-mode="register" aria-label="切换到注册" aria-pressed="false">注册</button>
         </div>
         <div data-form>
-          <div class="field"><label for="auth-user">用户名</label><input class="input" id="auth-user" data-un placeholder="你的用户名" autocomplete="username" required></div>
+          <div class="field"><label for="auth-user">登录账号</label><input class="input" id="auth-user" data-un placeholder="手机号或原账号" autocomplete="username" required></div>
           <div class="field"><label for="auth-password">密码</label><input class="input" id="auth-password" data-pw type="password" placeholder="请输入密码" autocomplete="current-password" required></div>
           <div class="field" data-namefield hidden><label for="auth-name">昵称</label><input class="input" id="auth-name" data-name placeholder="伙伴们看到的名字（可选）"></div>
         </div>
         <button type="submit" class="btn btn-primary btn-lg" style="width:100%;justify-content:center" data-submit>登录</button>
-        <div class="hint mt-12" data-register-hint hidden>第一个注册的账号将成为管理员</div>
       </form>
     </div>`;
 
@@ -66,7 +65,10 @@
         c.setAttribute("aria-pressed", String(c.dataset.mode === m));
       });
       content.querySelector("[data-namefield]").hidden = m !== "register";
-      content.querySelector("[data-register-hint]").hidden = m !== "register";
+      const registering = m === "register";
+      un.type = registering ? "tel" : "text";
+      un.placeholder = registering ? "11 位手机号" : "手机号或原账号";
+      content.querySelector("[for=auth-user]").textContent = registering ? "手机号" : "登录账号";
       pw.autocomplete = m === "register" ? "new-password" : "current-password";
       pw.placeholder = m === "register" ? "至少 8 位" : "请输入密码";
       submit.textContent = m === "register" ? "注册并登录" : "登录";
@@ -75,7 +77,8 @@
     content.querySelector(".login-form").addEventListener("submit", async event => {
       event.preventDefault();
       if (submit.disabled) return;
-      if (!un.value.trim()) { App.UI.toast("请输入用户名", "error"); return; }
+      if (!un.value.trim()) { App.UI.toast("请输入登录账号", "error"); return; }
+      if (mode === "register" && !/^1[3-9]\d{9}$/.test(un.value)) { App.UI.toast("请输入 11 位手机号码", "error"); return; }
       if (mode === "register" && pw.value.length < 8) { App.UI.toast("密码至少 8 位", "error"); return; }
       submit.disabled = true;
       try {
@@ -152,6 +155,7 @@
       { label: "系统", items: [
         { view: "notifications", label: "通知", icon: "alert", badge: () => S().notifications.filter((n) => !n.read).length },
         { view: "agent", label: "Agent 助手", icon: "sparkles" },
+        ...(S().isAdmin ? [{ view: "accounts", label: "账号管理", icon: "users" }] : []),
         { view: "settings", label: "设置", icon: "settings" },
       ]},
     ];
@@ -180,7 +184,7 @@
         <span class="avatar" data-avatar></span>
         <div class="sidebar-user">
           <div class="u-name ellipsis" data-username></div>
-          <div class="u-sub">${S().isAdmin ? "管理员" : "成员"}</div>
+          <div class="u-sub">${S().isAdmin ? "超级管理员" : "成员"}</div>
         </div>
         <button type="button" class="sidebar-logout" data-logout aria-label="退出登录">
           ${App.ICONS.logout}<span>退出登录</span>
@@ -262,7 +266,7 @@
     if (!App.API.token) { renderLogin(); return; }
     const route = App.Router.parse();
     const reg = Views[route.view];
-    if (!reg) { App.Router.go("dashboard"); return; }
+    if (!reg || (route.view === "accounts" && !S().isAdmin)) { App.Router.go("dashboard"); return; }
     App.Router.current = route;
 
     // Agent 视图：先拉取数据再渲染（避免重复加载）

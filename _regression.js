@@ -53,7 +53,7 @@ function makeFrontCtx(token) {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   if (token) ctx.localStorage.setItem("lingxi-token", token);
-  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/attachments.js", "js/workflow.js", "js/project-workflow.js", "js/views-modal.js", "js/views.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
+  ["js/icons.js", "js/core.js", "js/ui.js", "js/schedule.js", "js/attachments.js", "js/workflow.js", "js/project-workflow.js", "js/views-modal.js", "js/views.js", "js/accounts.js", "js/views-extra.js", "js/agent-chat.js", "js/views-agent.js", "js/app.js"].forEach((f) =>
     vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8"), ctx, { filename: f }));
 
   // DOM stub（足够支撑 render/bind 不抛错）
@@ -80,7 +80,7 @@ function makeFrontCtx(token) {
   }
 
   console.log("== 认证与数据准备 ==");
-  const reg = await api("POST", "/api/auth/register", { username: "tester", password: "pass1234", displayName: "测试员" });
+  const reg = await api("POST", "/api/auth/register", { username: "13900000000", password: "pass1234", displayName: "测试员" });
   ok(reg.status === 200 && reg.data.user.role === "owner", "注册成功且为首位管理员");
   const token = reg.data.token;
   const seed = await api("POST", "/api/seed", null, token);
@@ -133,7 +133,7 @@ function makeFrontCtx(token) {
   await App.DB.deleteComment(attached.id);
 
   // 多用户视角：第二用户能看到项目任务（协同数据可见）
-  const reg2 = await api("POST", "/api/auth/register", { username: "buddy", password: "pass1234", displayName: "伙伴" });
+  const reg2 = await api("POST", "/api/auth/register", { username: "13900000001", password: "pass1234", displayName: "伙伴" });
   await api("POST", `/api/projects/${App.DB.state.projects[0].id}/members`, { userId: reg2.data.user.id, role: "editor" }, token);
   const f2 = makeFrontCtx(reg2.data.token);
   await f2.ctx.App.DB.bootstrap();
@@ -245,7 +245,7 @@ function makeFrontCtx(token) {
   const privBefore = App3.DB.state.goals.length;
   await App3.DB.createGoal({ title: "伙伴的个人目标" });
   await App.DB.bootstrap(); // 刷新测试员视角
-  ok(!App.DB.state.goals.some((g) => g.title === "伙伴的个人目标"), "个人目标数据隔离（A 看不到 B 的）");
+  ok(App.DB.state.goals.some((g) => g.title === "伙伴的个人目标"), "管理员查看伙伴的个人目标");
 
   console.log("== Agent 引擎 ==");
   const ag = await api("GET", "/api/agent/bootstrap", null, token);
@@ -282,7 +282,7 @@ function makeFrontCtx(token) {
   ok(r3.status === 200, "规则删除成功");
 
   // 非管理员不能建规则
-  const regNoOwner = await api("POST", "/api/auth/register", { username: "viewer2", password: "pass1234" });
+  const regNoOwner = await api("POST", "/api/auth/register", { username: "13900000002", password: "pass1234" });
   const denyRule = await api("POST", "/api/agent/rules", { name: "x", cron: "* * * * *", skill: "todo_summary" }, regNoOwner.data.token);
   ok(denyRule.status === 403, "非管理员不能创建规则(403)");
 
@@ -346,7 +346,7 @@ function makeFrontCtx(token) {
     const statsAfter = await api("GET", "/api/agent/stats", null, token);
     ok(statsAfter.data.today === 0, "执行统计随日志归零");
     // 权限：非 owner 清空日志被拒
-    const reg2 = await api("POST", "/api/auth/register", { username: "member1", password: "pass1234" }, null);
+    const reg2 = await api("POST", "/api/auth/register", { username: "13900000003", password: "pass1234" }, null);
     const cl2 = await api("DELETE", "/api/agent/logs", null, reg2.data.token);
     ok(cl2.status === 403, "非管理员清空日志被拒绝（403）");
   }

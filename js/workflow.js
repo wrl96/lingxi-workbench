@@ -44,7 +44,7 @@ const WorkflowUI = (() => {
     if (task.colId === "col_review") return task.permissions.review ? "待我验收" : "待验收";
     return returnNote(task) ? "需修改" : "执行中";
   }
-  const groupNames = { memberIds: "团队成员", collaboratorIds: "协同人", ccIds: "抄送人" };
+  const groupNames = { memberIds: "团队成员", collaboratorIds: "协同人", ccIds: "抄送人", participantIds: "提醒人员" };
   const byDeadline = (a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || a.createdAt - b.createdAt;
   const memberIds = (projectId, role) => state().members.filter(m => m.projectId === projectId &&
     (role === "cc" ? m.isCc : m.role === role)).map(m => m.userId);
@@ -55,7 +55,7 @@ const WorkflowUI = (() => {
     if (!tasks.length || tasks.some(t => t.projectId && t.permissions?.assign === false)) return [];
     const { members, user, allUsers } = state();
     const projects = new Set(tasks.map(t => t.projectId));
-    let people = allUsers;
+    let people = allUsers.filter(u => !u.disabled || tasks.every(t => t.assigneeId === u.id));
     for (const projectId of projects) {
       const allowed = projectId
         ? members.filter(m => m.projectId === projectId && m.role !== "viewer").map(m => m.userId)
@@ -66,6 +66,7 @@ const WorkflowUI = (() => {
   }
 
   function choose(name, users, selected = []) {
+    users = users.filter(u => !u.disabled || selected.includes(u.id));
     return `<div class="people-list" role="group" aria-label="${groupNames[name]}">${users.map(u =>
       `<label><input type="checkbox" name="${name}" value="${esc(u.id)}" ${selected.includes(u.id) ? "checked" : ""}>${esc(u.displayName)}${u.id === state().user.id ? "（我）" : ""}</label>`
     ).join("")}<span class="people-empty">暂无其他可选人员</span></div>`;
@@ -74,7 +75,7 @@ const WorkflowUI = (() => {
     return Array.from(root.querySelectorAll(`input[name="${name}"]:checked`), el => el.value);
   }
   function personSelect(name, users, id) {
-    return App.UI.selectHtml(name, options(users), id, name === "ownerId" ? "项目负责人" : "责任人");
+    return App.UI.selectHtml(name, options(users.filter(u => !u.disabled || u.id === id)), id, name === "ownerId" ? "项目负责人" : "责任人");
   }
 
   function configureTask(root, task) {
@@ -94,7 +95,7 @@ const WorkflowUI = (() => {
       const team = state().members.filter(m => m.projectId === id && m.role !== "viewer").map(m => m.user).filter(Boolean);
       const defaultAssignee = team.some(u => u.id === state().user.id) ? state().user.id : state().projects.find(p => p.id === id)?.ownerId;
       const copies = memberIds(id, "cc");
-      const dispatchers = [{ value: "", label: "同任务责任人" }, ...options(team)];
+      const dispatchers = [{ value: "", label: "同任务责任人" }, ...options(team.filter(u => !u.disabled || task?.dispatcherId === u.id))];
       people.innerHTML = `
         <div class="form-grid">
           <div class="field"><label>责任人</label>${personSelect("assigneeId", team, task?.assigneeId || defaultAssignee)}</div>
@@ -191,13 +192,13 @@ const WorkflowUI = (() => {
     const prompt = rights.review ? "填写验收意见，退回时请说明原因" : rights.directApprove ? "填写验收意见、进展或评论" : rights.progress ? "填写进展、交付说明或评论" : "填写评论";
     const body = `<section class="task-detail">
       <div class="flex gap-8 flex-wrap"><span class="tag tag-accent">${status(task)}</span>
-      <span>${esc(project?.name || "抄送我的任务")}</span>
+      <span>${esc(project?.name || (task.projectId ? "抄送我的任务" : "个人任务"))}</span>
       <span class="task-period">${esc(task.startDate || "未定")} 至 ${esc(task.dueDate || "未定")}</span></div>
       ${timeMeter(task)}
       ${reviewSummary(task)}
       <dl><dt>派发人</dt><dd>${names([task.dispatcherId])}</dd><dt>责任人</dt><dd>${names([task.assigneeId])}</dd>
       <dt>协同人</dt><dd>${names(task.collaboratorIds) || "无"}</dd><dt>抄送人</dt><dd>${names(copies) || "无"}</dd></dl>
-      ${!copies.length && task.colId !== "col_done" && rights.comment ? `<div class="review-summary">${rights.addReviewers ? "请补选抄送人继续验收" :
+      ${task.projectId && !copies.length && task.colId !== "col_done" && rights.comment ? `<div class="review-summary">${rights.addReviewers ? "请补选抄送人继续验收" :
         rights.edit ? "请编辑任务，补选抄送人后再提交验收" : "请联系派发人或项目负责人补选抄送人"}
         ${rights.addReviewers ? choose("ccIds", state().allUsers) : ""}</div>` : ""}
       <h3>工作要求</h3><p>${esc(task.desc || "暂无工作要求")}</p>

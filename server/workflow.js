@@ -24,7 +24,7 @@ function touch(item) {
 
 function notify(userId, title, desc, link = "#/tasks") {
   const user = DB.findUser(userId);
-  if (!user) return;
+  if (!user || user.disabled) return;
   DB.append("notifications", { id: uid("n_"), userId, title, desc, link, read: false, createdAt: now() });
   const cfg = db.mailConfig;
   if (cfg?.enabled && user.email) {
@@ -35,6 +35,9 @@ function notify(userId, title, desc, link = "#/tasks") {
 function people(ids) {
   check(Array.isArray(ids) && ids.every(id => DB.findUser(id)), "请选择有效人员");
   return [...new Set(ids)];
+}
+function available(ids, previous = []) {
+  check(ids.every(id => previous.includes(id) || !DB.findUser(id)?.disabled), "不能选择已停用的账号");
 }
 
 function dates(start, end) {
@@ -55,6 +58,9 @@ function updateMembers(project, owner, team, copies) {
   const roles = new Map([[owner, "owner"], ...editors.map(id => [id, "editor"])]);
   for (const id of reviewers) if (!roles.has(id)) roles.set(id, "viewer");
   const previous = db.projectMembers.filter(m => m.projectId === project.id);
+  available([owner], [project.ownerId]);
+  available(editors, previous.filter(m => m.role === "editor").map(m => m.userId));
+  available([...reviewers], previous.filter(isCopy).map(m => m.userId));
   const hadCopies = previous.some(isCopy);
   for (const task of db.tasks.filter(t => t.projectId === project.id && t.colId !== "col_done")) {
     const actors = [task.dispatcherId, task.assigneeId, ...task.collaboratorIds];
@@ -296,6 +302,8 @@ function saveTask(user, body, current) {
     task.dispatcherId = body.dispatcherId || current?.dispatcherId || body.assigneeId ||
       db.projects.find(p => p.id === projectId)?.ownerId;
     const actors = [task.assigneeId, task.dispatcherId, ...task.collaboratorIds];
+    available(actors, current ? [current.assigneeId, current.dispatcherId, ...current.collaboratorIds] : []);
+    available(task.ccIds, current?.ccIds);
     check(actors.every(id => ["owner", "editor"].includes(DB.projectMemberRole(id, projectId))), "派发人、责任人和协同人必须是项目执行成员");
     if (task.colId === "col_review") check(reviewerIds(task).length, "待验收任务必须保留抄送人", 409);
   } else {
